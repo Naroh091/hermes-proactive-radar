@@ -151,6 +151,58 @@ def test_a_file_that_changed_or_a_provider_that_cannot_attach_sends_nothing(stor
         assert provider.calls == []
 
 
+def test_reviewed_reply_is_pending_until_the_owner_approves_in_the_browser():
+    class ReviewedMail:
+        default_reply_all = False
+
+        def reply(self, message_id, body, *, reply_all=False, attachments=None):
+            assert message_id == "ab12" and body == "Thanks, I confirm."
+            assert reply_all is False and not attachments
+            return {"action_id": "a" * 64, "status": "pending",
+                    "review_url": "https://review.example.test/a"}
+
+    outcome = native._gmail_reply({"message_id": "ab12", "body": "Thanks, I confirm.",
+                                   "account": "me@example.org"}, ReviewedMail())
+    assert outcome.status == "review_pending" and outcome.effects == []
+    assert outcome.refs == ["https://review.example.test/a"]
+
+
+def test_existing_mail_providers_default_to_reply_all():
+    class LegacyMail:
+        def reply(self, message_id, body, *, reply_all):
+            assert reply_all is True
+            return {"result": "sent"}
+
+    assert native._gmail_reply({"message_id": "ab12", "body": "Thanks."}, LegacyMail()).status == "unknown"
+
+
+def test_generic_mail_write_mapping_checks_browser_review_status(tmp_path):
+    from radar.providers.registry import build_mail_provider
+
+    ident = "1234567890" * 6 + "1234"
+    calls = []
+    prefix = "https://review.example.test/"
+    source = {"provider": "generic_mcp", "server": "gmail", "mapping": {
+        "search": {}, "read": {},
+        "reply": {"tool": "gmail_reply", "args": {"account": "123", "message_id": "{message_id}", "body": "{body}"},
+                  "parser": "json", "review_url_prefix": prefix},
+    }}
+
+    def call(_server, tool, args, *, timeout):
+        calls.append((tool, args))
+        if tool == "gmail_reply":
+            return {"result": {"action_id": ident, "review_url": prefix + ident, "status": "pending"}}
+        return {"result": {"id": ident, "status": "expired"}}
+
+    read = build_mail_provider(call, source, hermes_home=tmp_path)
+    assert read.read_only and not read.capabilities()["reply"]
+    write = build_mail_provider(call, source, allow_write=True, hermes_home=tmp_path)
+    assert write.reply("98765", "3000")["status"] == "pending"
+    assert write.reply_review_status(ident) == "expired"
+    assert calls == [("gmail_reply", {"account": "123", "message_id": "98765", "body": "3000"}),
+                     ("google_action_status", {"action_id": ident})]
+
+
 def test_every_notice_that_asks_to_send_mail_shows_the_text_and_the_files(store):
     _task_with_email(store)
     task = store.get_task("t1")

@@ -166,6 +166,12 @@ class Scheduler:
                 stats["bundles"] = await self._process_signals(now_dt)
                 stats["retried"] = self._retry_jobs(now_dt)
                 stats["jobs"] = await self._run_jobs(now_dt)
+                from .jobs.mail_review import check_due_reviews
+
+                try:
+                    stats["mail_reviews"] = await asyncio.to_thread(check_due_reviews, self.runtime, now_dt)
+                except Exception as exc:
+                    log.warning("radar mail review check failed: %s", exc)
         stats["expired"] = self.store.expire_proposals(now)
         self.store.wake_snoozed_proposals(now)
         try:
@@ -641,6 +647,9 @@ class Scheduler:
         delivered = 0
         for row in rows:
             payload = row["payload"]
+            if payload.get("review_expires_at") and payload["review_expires_at"] <= now:
+                self.store.cancel_outbox(row["id"], fencing_token=row["fencing_token"], error="review_expired", now=now)
+                continue
             if quiet and not self._crosses_quiet(payload, now_dt):
                 # Held, not failed: the message stays queued (it still counts as the owner's pending reminder for
                 # its task) until the quiet hours end.

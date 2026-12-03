@@ -21,6 +21,7 @@ from typing import Any
 from ..consent import ConsentSigner
 from ..mailtext import unsendable, verify_attachments
 from ..models import canonical_hash
+from ..providers.reviewed_mail import ACTION_ID, DEFAULT_REVIEW_SECONDS
 from ..reversibility import classify, ensure_origin_mark, validate_no_automerge
 
 log = logging.getLogger("radar.native")
@@ -46,12 +47,14 @@ _SENT_ID = re.compile(r"\b(?:message\s*id|id)\b\s*[:=]?\s*([0-9a-fA-F]{12,}|[A-Z
 
 @dataclass
 class NativeOutcome:
-    status: str  # succeeded | unknown | failed
+    status: str  # succeeded | review_pending | unknown | failed
     summary: str = ""
     effects: list[str] = field(default_factory=list)
     refs: list[str] = field(default_factory=list)
     findings: list[str] = field(default_factory=list)
     error: str | None = None
+    review_action_id: str = ""
+    review_seconds: int = 0
 
 
 def iso(value: datetime) -> str:
@@ -303,18 +306,28 @@ def _github_open_pr(params: dict[str, Any], provider: Any) -> NativeOutcome:
 
 def _gmail_reply(params: dict[str, Any], provider: Any) -> NativeOutcome:
     draft_id = str(params.get("draft_id") or "")
+    reply_all = bool(params.get("reply_all", getattr(provider, "default_reply_all", True)))
     files = verify_attachments(params.get("attachments"))  # PermissionError when a file is gone or no longer the same
     if files:
         if not provider.capabilities().get("attach"):
             raise PermissionError("this mail provider cannot attach files")
-        raw = provider.reply(params["message_id"], params["body"], reply_all=bool(params.get("reply_all", True)), attachments=files)
+        raw = provider.reply(params["message_id"], params["body"], reply_all=reply_all, attachments=files)
         how = f"replied to message {params['message_id']} with {len(files)} file(s)"
-    elif draft_id and hasattr(provider, "send_draft"):
+    elif draft_id and hasattr(provider, "send_draft") and getattr(provider, "capabilities", lambda: {"draft": True})().get("draft", True):
         raw = provider.send_draft(draft_id)
         how = f"sent draft {draft_id}"
     else:
-        raw = provider.reply(params["message_id"], params["body"], reply_all=bool(params.get("reply_all", True)))
+        raw = provider.reply(params["message_id"], params["body"], reply_all=reply_all)
         how = f"replied to message {params['message_id']}"
+    if isinstance(raw, dict) and raw.get("status") == "pending" and raw.get("review_url"):
+        action_id = str(raw.get("action_id") or "")
+        if not ACTION_ID.fullmatch(action_id):
+            return NativeOutcome("unknown", summary="The broker returned an unrecognized review receipt")
+        seconds = raw.get("expires_in_seconds")
+        if type(seconds) is not int or not 0 < seconds <= 86400:
+            seconds = DEFAULT_REVIEW_SECONDS
+        return NativeOutcome("review_pending", summary="Reply ready for browser review; no email has been sent",
+                             refs=[str(raw["review_url"])], review_action_id=action_id, review_seconds=seconds)
     text = str((raw or {}).get("result") or raw or "")
     match = _SENT_ID.search(text)
     sent_id = match.group(1) if match else ""
@@ -394,9 +407,14 @@ async def run_job(rt: Any, job: dict[str, Any]) -> Any:
         # The provider may have acted before failing: never retry blindly, report as uncertain.
         return JobOutcome("unknown", summary=f"{describe(operation, params)}: the provider failed after dispatch", error=f"{type(exc).__name__}: {str(exc)[:200]}",
                           result={"effects": [], "findings": [f"{type(exc).__name__}: {str(exc)[:200]}"], "refs": []})
+    review_pending = outcome.status == "review_pending"
     status = outcome.status if outcome.status in {"succeeded", "unknown", "failed"} else "unknown"
-    return JobOutcome(status, summary=outcome.summary or describe(operation, params), error=outcome.error,
-                      result={"effects": outcome.effects, "findings": outcome.findings, "refs": outcome.refs, "operation": operation, "verified": status == "succeeded"})
+    result = {"effects": outcome.effects, "findings": outcome.findings, "refs": outcome.refs,
+              "operation": operation, "verified": status == "succeeded"}
+    if review_pending:
+        result.update({"approval_pending": True, "review_action_id": outcome.review_action_id,
+                       "review_expires_at": iso(rt.clock() + timedelta(seconds=outcome.review_seconds))})
+    return JobOutcome(status, summary=outcome.summary or describe(operation, params), error=outcome.error, result=result)
 
 
 def effect_class(operation: str) -> str:

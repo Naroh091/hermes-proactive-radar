@@ -41,7 +41,7 @@ class GenericMcpMailProvider(MailProvider):
                     value = template.format(**params)
                 except (KeyError, IndexError):
                     value = template
-                if value.isdigit():
+                if template in ("{max_results}", "{limit}") and value.isdigit():
                     value = int(value)
             args[key] = value
         parser = spec.get("parser") or "gmail_text"

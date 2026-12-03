@@ -2483,6 +2483,37 @@ class Store:
             raise KeyError(job_id)
         return self._decode(row) or {}
 
+    def due_mail_reviews(self, now: str) -> list[dict[str, Any]]:
+        """Include older staged jobs whose broker used a fifteen-minute review link."""
+        rows = self.db.execute(
+            """SELECT jobs.*, COALESCE(json_extract(result_json, '$.review_expires_at'),
+                       strftime('%Y-%m-%dT%H:%M:%SZ', finished_at, '+15 minutes')) AS review_due_at
+                 FROM jobs WHERE profile_key=? AND owner_id=? AND kind='native'
+                  AND json_extract(result_json, '$.operation')='gmail.reply'
+                  AND json_extract(result_json, '$.approval_pending')=1
+                  AND review_due_at<=? ORDER BY review_due_at LIMIT 20""",
+            (*self._scope_values, now),
+        ).fetchall()
+        return [self._decode(row) or {} for row in rows]
+
+    def finish_mail_review(self, job_id: str, *, status: str, summary: str, now: str) -> None:
+        final = {"completed": "succeeded", "expired": "failed"}.get(status, "unknown")
+        with self.transaction() as db:
+            changed = db.execute(
+                """UPDATE jobs SET status=?, result_summary=?, updated_at=?, revision=revision+1,
+                     result_json=json_set(result_json, '$.approval_pending', json('false'),
+                                          '$.review_status', ?, '$.verified', json(?))
+                   WHERE profile_key=? AND owner_id=? AND id=? AND json_extract(result_json, '$.approval_pending')=1""",
+                (final, summary, now, status, "true" if final == "succeeded" else "false", *self._scope_values, job_id),
+            )
+            if changed.rowcount and final != "unknown":
+                db.execute(
+                    """UPDATE proposals SET status=?, updated_at=?, revision=revision+1
+                       WHERE profile_key=? AND owner_id=? AND status IN ('executing','unknown') AND id=(
+                         SELECT proposal_id FROM jobs WHERE profile_key=? AND owner_id=? AND id=?)""",
+                    (final, now, *self._scope_values, *self._scope_values, job_id),
+                )
+
     def bind_job_session(self, job_id: str, session_id: str, *, now: str) -> bool:
         """Record the session a delegated job runs in, learnt from the gateway's ``pre_llm_call`` hook (the runner only
         sees it in the result record, when the job is over). Only an unbound job, or the same session again."""
