@@ -12,7 +12,7 @@ from .models import canonical_hash
 from .operations import OPERATIONS, OperationResult
 from .policy import Policy
 from .store import Store
-from .transports import TransportRegistry
+from .transports import TransportRegistry, with_reply_code
 
 log = logging.getLogger(__name__)
 
@@ -663,6 +663,10 @@ class Scheduler:
                     continue
             try:
                 destination = self.store.destination(row["destination_id"])
+                if not self.transports.supports_quoted_replies(row["platform"]) and row.get("kind") in ("notice", "digest"):
+                    payload = with_reply_code(payload, row["id"], self.config.get("owner", {}).get("language", "es"))
+                    self.store.update_outbox_payload(
+                        row["id"], fencing_token=row["fencing_token"], payload=payload, now=iso(self.clock()))
                 receipt = await self.transports.send(row["platform"], destination, payload)
                 self.store.finish_outbox(
                     row["id"], fencing_token=row["fencing_token"], success=True,

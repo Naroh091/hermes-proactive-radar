@@ -615,7 +615,8 @@ def adapter_factory(ctx, platform: str):
         if adapter is None or not hasattr(adapter, "send"):
             return
         registry = _TRANSPORTS.setdefault(id(ctx), TransportRegistry())
-        registry.register(platform, adapter_sender(adapter), adapter_editor(adapter))
+        registry.register(platform, adapter_sender(adapter), adapter_editor(adapter),
+                          quoted_replies=getattr(adapter, "supports_quoted_replies", None))
         on_session_start(ctx)
 
     return factory

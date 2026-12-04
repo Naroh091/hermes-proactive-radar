@@ -5,7 +5,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from .i18n import t
+
 log = logging.getLogger(__name__)
+_WITHOUT_QUOTED_REPLIES = frozenset({"sms", "irc"})
+REPLY_CODE = re.compile(r"\bR[0-9a-f]{12}\b")
 
 
 @dataclass(frozen=True)
@@ -22,21 +26,32 @@ class TransportRegistry:
     def __init__(self) -> None:
         self._senders: dict[str, Sender] = {}
         self._editors: dict[str, Callable[..., Awaitable[None]]] = {}
+        self._quoted_replies: dict[str, bool] = {}
 
-    def register(self, platform: str, sender: Sender, editor: Callable[..., Awaitable[None]] | None = None) -> None:
+    def register(self, platform: str, sender: Sender, editor: Callable[..., Awaitable[None]] | None = None,
+                 *, quoted_replies: bool | None = None) -> None:
         key = platform.strip().lower()
         if not key or not callable(sender):
             raise ValueError("platform and callable sender are required")
         self._senders[key] = sender
+        if isinstance(quoted_replies, bool):
+            self._quoted_replies[key] = quoted_replies
+        else:
+            self._quoted_replies.pop(key, None)
         if editor is not None:
             self._editors[key] = editor
 
     def unregister(self, platform: str) -> None:
         self._senders.pop(platform.strip().lower(), None)
         self._editors.pop(platform.strip().lower(), None)
+        self._quoted_replies.pop(platform.strip().lower(), None)
 
     def available(self, platform: str) -> bool:
         return platform.strip().lower() in self._senders
+
+    def supports_quoted_replies(self, platform: str) -> bool:
+        key = platform.strip().lower()
+        return self._quoted_replies.get(key, key not in _WITHOUT_QUOTED_REPLIES)
 
     async def send(
         self, platform: str, destination: dict[str, Any], payload: dict[str, Any]
@@ -211,7 +226,16 @@ def adapter_text(payload: dict[str, Any]) -> str:
         raise ValueError("notification text is required")
     body = to_markdown(text) if payload.get("parse_mode") else text
     choices = choices_line(payload.get("buttons"))
-    return f"{body}\n\n{choices}" if choices else body
+    body = f"{body}\n\n{choices}" if choices else body
+    code = payload.get("reply_code")
+    if isinstance(code, str) and REPLY_CODE.fullmatch(code):
+        hint = t(str(payload.get("reply_code_language") or "en"), "reply_code_hint", code=code)
+        body = f"{body}\n\n{hint}"
+    return body
+
+
+def with_reply_code(payload: dict[str, Any], outbox_id: str, language: str) -> dict[str, Any]:
+    return {**payload, "reply_code": "R" + outbox_id.replace("-", "")[:12], "reply_code_language": language}
 
 
 def _address(destination: dict[str, Any], payload: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:

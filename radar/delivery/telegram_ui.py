@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ..i18n import t
 from ..jobs.service import start_or_wait
+from ..transports import REPLY_CODE, with_reply_code
 from ..trust import describe, level_summary
 from .brief import agent_brief
 from .feedback import trivial, understand
@@ -191,6 +192,9 @@ async def send_detail(rt: Any, result: dict[str, Any]) -> bool:
         return True  # a second tap on «see it first»: the detail is already on their screen
     payload: dict[str, Any] = {"text": fit(text, 3900), "parse_mode": None, "kind": "detail", "urgent": True, "exempt": True,
                                "proposal_ids": [proposal.get("id")], "task_id": proposal.get("task_id")}
+    outbox_id = str(uuid4())
+    if not rt.transports.supports_quoted_replies(home):
+        payload = with_reply_code(payload, outbox_id, language)
     draft = str((proposal.get("params") or {}).get("draft") or "")
     if len(text) > 3900 and draft:
         document = draft_document(str(proposal.get("task_id") or proposal.get("id") or "draft"), draft, language=language, now_dt=now_dt)
@@ -203,11 +207,12 @@ async def send_detail(rt: Any, result: dict[str, Any]) -> bool:
         log.warning("detail message not sent: %s", exc)
         return False
     message_id = getattr(receipt, "platform_message_id", None)
-    if message_id:
+    if message_id or payload.get("reply_code"):
         now = iso_now(rt)
         rt.store.record_sent(
-            outbox_id=str(uuid4()), destination_id="configured:primary", notification_key=f"detail:{proposal.get('id')}:{now}",
-            payload=payload, platform_message_id=str(message_id), now=now, task_id=proposal.get("task_id"), kind="detail",
+            outbox_id=outbox_id, destination_id="configured:primary", notification_key=f"detail:{proposal.get('id')}:{now}",
+            payload=payload, platform_message_id=str(message_id) if message_id else None,
+            now=now, task_id=proposal.get("task_id"), kind="detail",
         )
     return True
 
@@ -237,17 +242,25 @@ async def handle_text_reply(rt: Any, event: Any) -> dict[str, Any] | None:
     if str(platform or "").strip().lower() != home:
         return None
     reply_to = getattr(event, "reply_to_message_id", None)
-    if not reply_to:
-        return None
     destination = rt.config.get("destination") or {}
     if str(getattr(source, "user_id", "")) != str(destination.get("owner_platform_id")):
         return None
     if str(getattr(source, "chat_id", "")) != str((destination.get("address") or {}).get("chat_id")):
         return None
-    row = rt.store.outbox_by_platform_message(str(reply_to))
+    text = str(getattr(event, "text", "") or "")
+    if reply_to:
+        row = rt.store.outbox_by_platform_message(str(reply_to))
+    else:
+        matches = list(REPLY_CODE.finditer(text))
+        if len(matches) != 1 or rt.transports.supports_quoted_replies(home):
+            return None
+        match = matches[0]
+        row = rt.store.outbox_by_reply_code(match.group(), destination_id="configured:primary", platform=home)
+        text = (text[:match.start()] + text[match.end():]).strip()
+        if not text:
+            return None
     if not row or row.get("kind") not in {"notice", "digest", "detail"}:
         return None
-    text = str(getattr(event, "text", "") or "")
     # The model reads the reply, in any language, with the message and its decisions in front of it; the regex floor
     # settles trivial replies and stands in when the model cannot.
     intent = await understand(getattr(rt, "gate", None), text, outbox_row=row, store=rt.store, language=rt.config.get("owner", {}).get("language", "es"))

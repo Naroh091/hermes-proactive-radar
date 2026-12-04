@@ -102,3 +102,36 @@ def test_a_written_reply_on_the_chosen_platform_answers_the_notice_and_one_from_
     handled = asyncio.run(handle_text_reply(rt, event("discord", "no")))
     assert handled == {"action": "skip", "reason": "radar reply handled: declined"} and store.get_proposal("p1")["status"] == "declined"
     assert len(adapter.sent) == 2  # the acknowledgement goes back on the same platform
+
+
+@pytest.mark.parametrize(("platform", "quoted_replies"), [("sms", None), ("irc", None), ("discord", False)])
+def test_reply_code_resolves_the_notice_on_transports_without_quotes(store, platform, quoted_replies):
+    destination = {**DISCORD, "platform": platform, "gateway_connection_ref": f"{platform}:default"}
+    cfg = active_config(destination=destination, owner={"language": "es"})
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="work_item", title="Confirm dinner", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title="Confirm dinner", reason_text="", action_class="read", operation_id="web.read",
+                               params={}, options=[], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="p1", now=now, batch_key="now")
+    store.verify_destination(destination_id="configured:primary", platform=platform, gateway_connection_ref=f"{platform}:default",
+                             address={"chat_id": "c9"}, owner_platform_id="u7", kind="private", capabilities={"text": True, "buttons": False}, now=now)
+    adapter, transports = Adapter(), TransportRegistry()
+    transports.register(platform, adapter_sender(adapter), quoted_replies=quoted_replies)
+    dispatch(store, cfg, NOW)
+    assert asyncio.run(Scheduler(store, cfg, worker_id="w", transports=transports, clock=lambda: NOW).tick())["delivered"] == 1
+    row = store.list_outbox(limit=1)[0]
+    code = row["payload"]["reply_code"]
+    assert f"Responde con {code}" in adapter.sent[0][1]
+    assert store.outbox_by_reply_code(code, destination_id="configured:primary", platform=platform)["id"] == row["id"]
+    rt = SimpleNamespace(config=cfg, store=store, clock=lambda: NOW, transports=transports, gate=None)
+
+    def event(body, *, user="u7"):
+        return SimpleNamespace(source=SimpleNamespace(platform=platform, user_id=user, chat_id="c9"), reply_to_message_id=None, text=body)
+
+    assert asyncio.run(handle_text_reply(rt, event(f"{code} no", user="other"))) is None
+    assert asyncio.run(handle_text_reply(rt, event("no"))) is None
+    assert asyncio.run(handle_text_reply(rt, event("R000000000000 no"))) is None
+    assert asyncio.run(handle_text_reply(rt, event(f"{code} R000000000000 no"))) is None
+    assert store.get_proposal("p1")["status"] == "sent"
+    assert asyncio.run(handle_text_reply(rt, event(f"{code} no"))) == {
+        "action": "skip", "reason": "radar reply handled: declined"}
+    assert store.get_proposal("p1")["status"] == "declined"

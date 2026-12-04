@@ -1079,7 +1079,7 @@ class Store:
 
     def record_sent(
         self, *, outbox_id: str, destination_id: str, notification_key: str, payload: dict[str, Any],
-        platform_message_id: str, now: str, task_id: str | None = None, kind: str = "detail",
+        platform_message_id: str | None, now: str, task_id: str | None = None, kind: str = "detail",
     ) -> None:
         """An outbox row for a message already delivered (e.g. an answer sent from a button callback),
         so replies to it resolve like replies to any notice."""
@@ -1247,6 +1247,20 @@ class Store:
             (*self._scope_values, str(platform_message_id)),
         ).fetchone()
         return self._decode(row)
+
+    def outbox_by_reply_code(self, code: str, *, destination_id: str, platform: str) -> dict[str, Any] | None:
+        """Resolve a code only when exactly one notice sent to this destination owns it."""
+        if not re.fullmatch(r"R[0-9a-f]{12}", code):
+            return None
+        rows = self.db.execute(
+            """SELECT o.* FROM outbox o JOIN destinations d
+                 ON d.profile_key=o.profile_key AND d.owner_id=o.owner_id AND d.id=o.destination_id
+               WHERE o.profile_key=? AND o.owner_id=? AND o.status='sent' AND o.destination_id=? AND d.platform=? AND d.enabled=1
+                 AND o.kind IN ('notice', 'digest', 'detail')
+                 AND json_extract(o.payload_json, '$.reply_code')=? LIMIT 2""",
+            (*self._scope_values, destination_id, platform, code),
+        ).fetchall()
+        return self._decode(rows[0]) if len(rows) == 1 else None
 
     def get_outbox(self, outbox_id: str) -> dict[str, Any]:
         row = self.db.execute(

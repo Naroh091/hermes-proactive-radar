@@ -111,7 +111,7 @@ How you answer depends on the platform:
 | Telegram | Rich text with buttons, and the task's report as a file | A button, or a written reply to the message |
 | Any other gateway platform | The same words as markdown, with the answers on offer named on a line under the message (`↩ Go ahead · Dismiss · Remind me tomorrow`) | A written reply to the message, in your own words |
 
-A written reply is matched to its notice by the message it quotes, so answering needs a platform with replies or threads; on one without them (SMS, IRC) the notices still arrive, and you answer from the Desktop panel or by asking the agent. Native buttons outside Telegram and a Hermes Bot Chat as the destination are not supported yet. To move to another platform, change `destination.platform`, the chat and the user id (or run `setup` again) and send `/radar verify` from the new chat.
+A written reply is matched to the notice it quotes. On transports without quoted replies, including SMS and IRC, the notice includes a reference such as `R7a42d8e906bf`. Reply with the reference and your answer, for example `R7a42d8e906bf yes`. Radar matches the reference only from the verified owner in the configured chat. Native buttons outside Telegram and a Hermes Bot Chat as the destination are not supported yet. To move to another platform, change `destination.platform`, the chat and the user id (or run `setup` again) and send `/radar verify` from the new chat.
 
 ## 3. Gmail: polling or push
 
