@@ -148,6 +148,32 @@ class GmailSource(SourceAdapter):
         )
         return "added" if added else "duplicate"
 
+    def _ingest_unread(self, message: MailMessage, now_dt: datetime, exc: Exception) -> str | None:
+        """A message that could not be read after every attempt. What the search already told of it (who wrote, about
+        what) is enough to judge it, so it goes in with that: mail is never dropped for a body that would not load.
+        Only a listing with neither sender nor subject is recorded as skipped. ``None`` when not even that could be
+        stored."""
+        if message.subject and message.sender:
+            try:
+                outcome = self.ingest_message(message, now_dt, read_body=False)
+                log.warning("gmail message %s kept without its body after %d read attempts: %s", message.id, MAX_READ_ATTEMPTS, exc)
+                return outcome
+            except Exception as again:
+                log.warning("gmail message %s could not be kept without its body: %s", message.id, again)
+        log.warning("skipping unreadable Gmail message %s after %d attempts: %s", message.id, MAX_READ_ATTEMPTS, exc)
+        try:
+            signal = self._signal_from(message, now_dt, with_body=False)
+            self.store.add_signal(
+                signal_id=signal["id"], source_id=self.id, kind="email", occurred_at=signal["occurred_at"],
+                external_ref=message.id, group_key=signal["group_key"], title=signal["title"], snippet=signal["snippet"],
+                meta=signal["meta"], fingerprint=signal["fingerprint"], now=iso(now_dt), triage_status="ignored",
+                triage_reason="gmail_read_failed", expires_at=self.signal_expiry(now_dt),
+            )
+        except Exception as again:
+            log.warning("gmail message %s could not be recorded as skipped: %s", message.id, again)
+            return None
+        return "ignored"
+
     def _ingest_batch(self, messages: list[MailMessage], result: SyncResult, now_dt: datetime) -> float:
         messages.sort(key=lambda m: m.epoch or 0)
         max_epoch = 0.0
@@ -156,21 +182,21 @@ class GmailSource(SourceAdapter):
             result.seen += 1
             try:
                 outcome = self.ingest_message(message, now_dt)
-            except ProviderError as exc:
+            except PermissionError:
+                raise  # the connection, not this message: nothing is counted against it
+            except Exception as exc:
+                # Whatever went wrong with this one message (a read the server refused, a header that does not parse)
+                # is counted against it alone. Only a provider error used to be: anything else left the sweep with
+                # the count unsaved and came back every cycle, the mailbox stopped behind one message.
                 attempts = failures.get(message.id, 0) + 1
                 if attempts < MAX_READ_ATTEMPTS:
                     failures[message.id] = attempts
                     result.error = f"gmail read failed: {str(exc)[:200]}"
                     break
-                log.warning("skipping unreadable Gmail message %s after %d attempts: %s", message.id, attempts, exc)
-                signal = self._signal_from(message, now_dt, with_body=False)
-                self.store.add_signal(
-                    signal_id=signal["id"], source_id=self.id, kind="email", occurred_at=signal["occurred_at"],
-                    external_ref=message.id, group_key=signal["group_key"], title=signal["title"], snippet=signal["snippet"],
-                    meta=signal["meta"], fingerprint=signal["fingerprint"], now=iso(now_dt), triage_status="ignored",
-                    triage_reason="gmail_read_failed", expires_at=self.signal_expiry(now_dt),
-                )
-                outcome = "ignored"
+                outcome = self._ingest_unread(message, now_dt, exc)
+                if outcome is None:
+                    failures[message.id] = MAX_READ_ATTEMPTS - 1  # it could not even be recorded: passed over at once next time
+                    continue
             failures.pop(message.id, None)
             if outcome == "added":
                 result.added += 1

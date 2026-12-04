@@ -8,7 +8,7 @@ from email.utils import format_datetime
 import pytest
 
 from conftest import NOW, active_config
-from radar.providers.base import ProviderError
+from radar.providers.base import MailMessage, MailProvider, ProviderError
 from radar.providers.generic_mcp import GenericMcpMailProvider
 from radar.sources.gmail import GmailSource
 
@@ -265,3 +265,49 @@ def test_rejected_continuation_restarts_the_same_window(store):
     assert retried.error is None and retried.cursor["after_epoch"] == cutoff
     assert "search_window" not in retried.cursor
     assert searches == [(window["query"], "expired"), (window["query"], "")]
+
+
+class _Listed(MailProvider):
+    """A provider whose search already says who wrote and about what, and whose read fails for one message."""
+
+    def __init__(self, error):
+        self.error, self.reads = error, []
+
+    def search(self, query, *, max_results=20):
+        stamp = NOW.timestamp()
+        return [MailMessage(id="stuck", subject="Reservation", sender="booking@example.test", epoch=stamp - 20),
+                MailMessage(id="fine", subject="Invoice for March", sender="billing@example.test", epoch=stamp - 10)]
+
+    def read(self, message_id):
+        self.reads.append(message_id)
+        if message_id == "stuck":
+            raise self.error
+        return MailMessage(id=message_id, subject="Invoice for March", sender="billing@example.test", body="Please confirm.")
+
+
+@pytest.mark.parametrize("error", [ProviderError("read unavailable"), ValueError("header does not parse")])
+def test_a_message_that_never_reads_goes_in_with_what_the_search_told_and_holds_nothing_back(store, error):
+    """Mail is not dropped for a body that would not load, and one message never stops the mailbox, whatever the
+    error: before, a failure that was not the provider's left the sweep with its count unsaved, every cycle."""
+    cfg = active_config()
+    store.add_source(source_id="gmail", kind="gmail", account_ref="me@example.test", resource_scope={}, retention_days=30,
+                     now=NOW.isoformat())
+    provider = _Listed(error)
+    for attempt in range(1, 4):
+        now = NOW + timedelta(minutes=5 * (attempt - 1))
+        result = GmailSource(store.get_source("gmail"), cfg, store, provider=provider).sync(now)
+        store.update_source_cursor("gmail", result.cursor, now.isoformat(), success=result.error is None)
+        if attempt < 3:
+            assert result.error and result.cursor["read_failures"] == {"stuck": attempt}
+            assert not store.signal_exists("gmail", "stuck") and not store.signal_exists("gmail", "fine")
+    assert result.error is None and result.added == 2 and "read_failures" not in result.cursor
+    kept = {s["external_ref"]: s for s in store.list_signals(status="pending")}
+    assert set(kept) == {"stuck", "fine"} and kept["stuck"]["title"] == "Reservation"
+
+
+def test_a_lost_connection_is_not_counted_against_a_message(store):
+    cfg = active_config()
+    store.add_source(source_id="gmail", kind="gmail", account_ref="me@example.test", resource_scope={}, retention_days=30,
+                     now=NOW.isoformat())
+    result = GmailSource(store.get_source("gmail"), cfg, store, provider=_Listed(PermissionError("mail connection required"))).sync(NOW)
+    assert result.error == "mail connection required" and "read_failures" not in result.cursor
