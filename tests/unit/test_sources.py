@@ -117,6 +117,18 @@ def test_gmail_source_sync_triages_reads_and_advances_cursor(store):
     broken = GmailSource(row, cfg, store, provider=Broken(fake_call_mcp, "gmail-a"), clock=lambda: NOW).sync(NOW)
     assert broken.error == "boom" and broken.health["status"] == "error"
 
+    class ReadBroken(GmailMcpProvider):
+        def search(self, query, *, max_results=20):
+            return [MailMessage(id="unreadable", subject="Reservation", sender="booking@example.test", epoch=NOW.timestamp())]
+
+        def read(self, message_id):
+            raise ProviderError("read unavailable")
+
+    old_cursor = dict(row.get("cursor") or {})
+    unreadable = GmailSource(row, cfg, store, provider=ReadBroken(fake_call_mcp, "gmail-a"), clock=lambda: NOW).sync(NOW)
+    assert unreadable.error and unreadable.health["status"] == "error"
+    assert unreadable.cursor.get("after_epoch") == old_cursor.get("after_epoch")
+
 
 def test_record_turn_debounces_and_skips_cron_platforms(store):
     cfg = config()

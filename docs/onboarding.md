@@ -117,6 +117,21 @@ A written reply is matched to the notice it quotes. On transports without quoted
 
 By default each account is synchronised by **polling**: a `search_emails` search every `interval_seconds` (300 s), without a model, with a cursor by date. It is enough for most and needs nothing outside Hermes.
 
+For an MCP server whose search returns message IDs and whose read returns JSON with a nested `headers` object, choose `provider: generic_mcp` and map both operations. For example, a server that requires a string account ID can use:
+
+```yaml
+- id: personal-mail
+  kind: gmail
+  provider: generic_mcp
+  server: personal-gmail
+  address: me@example.org
+  mapping:
+    search: {tool: gmail_search, args: {account: "123", query: "{query}", limit: "{max_results}", page_token: "{page_token}"}, page_size: 20, parser: json}
+    read: {tool: gmail_get, args: {account: "123", message_id: "{message_id}", format: full}, parser: json}
+```
+
+The adapter reads ID-only results before triage and keeps the account ID a string. Map `page_token` so larger searches can continue across cycles. Radar saves its place when it reaches `limits.events_per_source_cycle` and advances the sync cursor once it has stored all pages of the Gmail search window. Use a read format that includes Gmail's `internalDate` receipt timestamp when the server offers it. A bounded text read can still be used for triage without using the message's `Date` header as a sync checkpoint. A message that fails to read three cycles in a row no longer holds the mailbox back: it goes in with what the search already told of it (sender and subject), and only a listing with neither is recorded as skipped.
+
 **Push** (Gmail Pub/Sub) is optional and enabled per account: it delivers in seconds and allows raising `interval_seconds` (polling stays as a safety net if the watch expires or a notification is lost). It requires a public HTTPS endpoint (tunnel) and a GCP project:
 
 1. In GCP: a Pub/Sub topic (e.g. `projects/<id>/topics/gmail`) with the `pubsub.publisher` permission for `gmail-api-push@system.gserviceaccount.com`, and a **push subscription** with OIDC authentication (service account) towards `https://<your-tunnel>/?token=<RADAR_GMAIL_PUSH_TOKEN>`.

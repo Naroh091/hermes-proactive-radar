@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from ..pipeline.correlate import OPEN_STATUSES
 from ..pipeline.triage import TriageDecision, triage_signal
-from ..providers.base import MailMessage, MailProvider, ProviderError
+from ..providers.base import MailMessage, MailProvider, MailSearchError, ProviderError
 from ..providers.mcp_parsing import automation_signals
 from .base import SourceAdapter, SyncResult, fingerprint, iso
 
@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 RAW_HOLD_HOURS = 48
 CURSOR_OVERLAP_SECONDS = 180
+MAX_READ_ATTEMPTS = 3
 INBOX_AND_SENT = "{in:inbox in:sent}"  # Gmail's OR group
 
 
@@ -36,16 +37,21 @@ class GmailSource(SourceAdapter):
     def address(self) -> str:
         return str(self.settings.get("address") or self.row.get("account_ref") or "")
 
-    def _query(self, now_dt: datetime) -> str:
+    def _query_scope(self) -> str:
         """Inbox and sent mail: what the owner wrote in a tracked thread is the surest sign that it moved on
         (on 2026-10-23 Radar asked about a thread the owner had answered one minute earlier)."""
         labels = [str(l) for l in (self.settings.get("labels") or ["INBOX"])]
-        scope = " ".join(f"label:{label}" if label.upper() != "INBOX" else INBOX_AND_SENT for label in labels) or INBOX_AND_SENT
+        return " ".join(f"label:{label}" if label.upper() != "INBOX" else INBOX_AND_SENT for label in labels) or INBOX_AND_SENT
+
+    def _lookback_hours(self) -> int:
+        return max(1, int(self.settings.get("initial_lookback_hours") or 24))
+
+    def _query(self, now_dt: datetime) -> str:
+        scope = self._query_scope()
         after = self.cursor.get("after_epoch")
         if isinstance(after, (int, float)) and after > 0:
             return f"{scope} after:{int(after) - CURSOR_OVERLAP_SECONDS}"
-        hours = int(self.settings.get("initial_lookback_hours") or 24)
-        return f"{scope} newer_than:{max(1, hours)}h"
+        return f"{scope} newer_than:{self._lookback_hours()}h"
 
     def _signal_from(self, message: MailMessage, now_dt: datetime, *, with_body: bool) -> dict[str, Any]:
         occurred = datetime.fromtimestamp(message.epoch, tz=timezone.utc) if message.epoch else now_dt
@@ -97,6 +103,8 @@ class GmailSource(SourceAdapter):
         """Returns ``added`` | ``ignored`` | ``duplicate``."""
         if self.store.signal_exists(self.id, message.id):
             return "duplicate"
+        if read_body:
+            message = self.provider.hydrate_search_result(message)
         head = self._signal_from(message, now_dt, with_body=False)
         if head["meta"].get("owner_sent"):
             if not message.thread_id and read_body:
@@ -106,6 +114,7 @@ class GmailSource(SourceAdapter):
                     head = self._signal_from(message, now_dt, with_body=False)
                 except ProviderError as exc:
                     log.warning("gmail read failed for %s: %s", message.id, exc)
+                    raise
             if not self._tracked(head["group_key"]):
                 decision = TriageDecision(False, "owner_sent_untracked")  # the owner's own mail matters only where a task is waiting
             else:
@@ -127,7 +136,7 @@ class GmailSource(SourceAdapter):
                 full = self._merge(self.provider.read(message.id), message)
             except ProviderError as exc:
                 log.warning("gmail read failed for %s: %s", message.id, exc)
-                full = message
+                raise
         signal = self._signal_from(full, now_dt, with_body=bool(full.body))
         signal["id"] = head["id"]
         added = self.store.add_signal(
@@ -139,36 +148,124 @@ class GmailSource(SourceAdapter):
         )
         return "added" if added else "duplicate"
 
-    def sync(self, now_dt: datetime) -> SyncResult:
-        result = SyncResult(cursor=dict(self.cursor))
-        self.push_requested = False
-        limit = int(self.config.get("limits", {}).get("events_per_source_cycle", 100))
+    def _ingest_unread(self, message: MailMessage, now_dt: datetime, exc: Exception) -> str | None:
+        """A message that could not be read after every attempt. What the search already told of it (who wrote, about
+        what) is enough to judge it, so it goes in with that: mail is never dropped for a body that would not load.
+        Only a listing with neither sender nor subject is recorded as skipped. ``None`` when not even that could be
+        stored."""
+        if message.subject and message.sender:
+            try:
+                outcome = self.ingest_message(message, now_dt, read_body=False)
+                log.warning("gmail message %s kept without its body after %d read attempts: %s", message.id, MAX_READ_ATTEMPTS, exc)
+                return outcome
+            except Exception as again:
+                log.warning("gmail message %s could not be kept without its body: %s", message.id, again)
+        log.warning("skipping unreadable Gmail message %s after %d attempts: %s", message.id, MAX_READ_ATTEMPTS, exc)
         try:
-            messages = self.provider.search(self._query(now_dt), max_results=limit)
-        except (ProviderError, PermissionError) as exc:
-            result.error = str(exc)[:300]
-            result.cursor["last_sync_at"] = iso(now_dt)
-            result.health = {"status": "error", "error": result.error, "at": iso(now_dt)}
-            return result
+            signal = self._signal_from(message, now_dt, with_body=False)
+            self.store.add_signal(
+                signal_id=signal["id"], source_id=self.id, kind="email", occurred_at=signal["occurred_at"],
+                external_ref=message.id, group_key=signal["group_key"], title=signal["title"], snippet=signal["snippet"],
+                meta=signal["meta"], fingerprint=signal["fingerprint"], now=iso(now_dt), triage_status="ignored",
+                triage_reason="gmail_read_failed", expires_at=self.signal_expiry(now_dt),
+            )
+        except Exception as again:
+            log.warning("gmail message %s could not be recorded as skipped: %s", message.id, again)
+            return None
+        return "ignored"
+
+    def _ingest_batch(self, messages: list[MailMessage], result: SyncResult, now_dt: datetime) -> float:
         messages.sort(key=lambda m: m.epoch or 0)
-        max_epoch = float(result.cursor.get("after_epoch") or 0)
+        max_epoch = 0.0
+        failures = dict(result.cursor.get("read_failures") or {})
         for message in messages:
             result.seen += 1
             try:
                 outcome = self.ingest_message(message, now_dt)
-            except Exception as exc:  # one bad message never stops the sweep
-                log.warning("gmail ingest failed for %s: %s", message.id, exc)
-                continue
+            except PermissionError:
+                raise  # the connection, not this message: nothing is counted against it
+            except Exception as exc:
+                # Whatever went wrong with this one message (a read the server refused, a header that does not parse)
+                # is counted against it alone. Only a provider error used to be: anything else left the sweep with
+                # the count unsaved and came back every cycle, the mailbox stopped behind one message.
+                attempts = failures.get(message.id, 0) + 1
+                if attempts < MAX_READ_ATTEMPTS:
+                    failures[message.id] = attempts
+                    result.error = f"gmail read failed: {str(exc)[:200]}"
+                    break
+                outcome = self._ingest_unread(message, now_dt, exc)
+                if outcome is None:
+                    failures[message.id] = MAX_READ_ATTEMPTS - 1  # it could not even be recorded: passed over at once next time
+                    continue
+            failures.pop(message.id, None)
             if outcome == "added":
                 result.added += 1
             elif outcome == "ignored":
                 result.ignored += 1
             if message.epoch:
                 max_epoch = max(max_epoch, message.epoch)
-        if max_epoch:
-            result.cursor["after_epoch"] = max_epoch
-        elif not result.cursor.get("after_epoch"):
-            result.cursor["after_epoch"] = now_dt.timestamp()
+        if failures:
+            result.cursor["read_failures"] = failures
+        else:
+            result.cursor.pop("read_failures", None)
+        return max_epoch
+
+    def _sync_search_window(self, result: SyncResult, now_dt: datetime, limit: int) -> None:
+        # Freeze both ends while following page tokens. Once the whole window is
+        # stored we can checkpoint its Gmail receipt-time boundary even when a
+        # message read only had a sender-provided Date header.
+        window = result.cursor.get("search_window")
+        if not window:
+            before = int(now_dt.timestamp())
+            after = int(result.cursor.get("after_epoch") or 0)
+            if 0 < after <= before:
+                after -= CURSOR_OVERLAP_SECONDS
+            else:
+                after = before - self._lookback_hours() * 3600
+            window = {"query": f"{self._query_scope()} after:{after} before:{before}", "before": before, "page_token": ""}
+            result.cursor["search_window"] = window
+
+        try:
+            messages, next_token = self.provider.search_batch(window["query"], max_results=limit, page_token=window["page_token"])
+        except MailSearchError:
+            if window["page_token"]:
+                # A broker may reject a saved token after a restart or outage.
+                # Replay this same window next time; already stored IDs dedupe.
+                result.cursor["search_window"] = {**window, "page_token": ""}
+            raise
+        self._ingest_batch(messages, result, now_dt)
+        if result.error:
+            return
+        if next_token:
+            result.cursor["search_window"] = {**window, "page_token": next_token}
+        else:
+            result.cursor.pop("search_window")
+            result.cursor.pop("read_failures", None)
+            result.cursor["after_epoch"] = window["before"]
+
+    def sync(self, now_dt: datetime) -> SyncResult:
+        result = SyncResult(cursor=dict(self.cursor))
+        self.push_requested = False
+        limit = int(self.config.get("limits", {}).get("events_per_source_cycle", 100))
+        try:
+            if self.provider.supports_search_pages:
+                self._sync_search_window(result, now_dt, limit)
+            else:
+                messages = self.provider.search(self._query(now_dt), max_results=limit)
+                max_epoch = self._ingest_batch(messages, result, now_dt)
+                previous = float(result.cursor.get("after_epoch") or 0)
+                if max_epoch > previous:
+                    result.cursor["after_epoch"] = max_epoch
+                elif not result.error and not previous:
+                    result.cursor["after_epoch"] = now_dt.timestamp()
+                if not result.error:
+                    result.cursor.pop("read_failures", None)
+        except (ProviderError, PermissionError) as exc:
+            result.error = str(exc)[:300]
+
         result.cursor["last_sync_at"] = iso(now_dt)
-        result.health = {"status": "ok", "at": iso(now_dt), "seen": result.seen, "added": result.added}
+        if result.error:
+            result.health = {"status": "error", "error": result.error, "at": iso(now_dt)}
+        else:
+            result.health = {"status": "ok", "at": iso(now_dt), "seen": result.seen, "added": result.added}
         return result

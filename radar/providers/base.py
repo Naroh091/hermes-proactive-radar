@@ -9,6 +9,10 @@ class ProviderError(RuntimeError):
     """The provider could not serve the request; callers retry later, never guess."""
 
 
+class MailSearchError(ProviderError):
+    """A mail search request failed before the results could be read."""
+
+
 @dataclass
 class MailMessage:
     id: str
@@ -37,9 +41,17 @@ class MailProvider:
 
     provider_id = "abstract"
     read_only = True
+    supports_search_pages = False
 
     def search(self, query: str, *, max_results: int = 20) -> list[MailMessage]:
         raise NotImplementedError
+
+    def search_batch(self, query: str, *, max_results: int, page_token: str = "") -> tuple[list[MailMessage], str]:
+        """List a bounded batch and return the continuation token, if any."""
+        raise NotImplementedError
+
+    def hydrate_search_result(self, message: MailMessage) -> MailMessage:
+        return message
 
     def read(self, message_id: str) -> MailMessage:
         raise NotImplementedError
