@@ -373,11 +373,10 @@ def learn_from_mute(store: Any, task: dict[str, Any], now: str) -> dict[str, Any
         scope={"sender": sender, "subject_stem": stem, "kind": "email"}, effect="silent", origin="explicit",
     )
     try:
-        current = next((p for p in store.list_preferences() if p.get("id") == pref_id), None)
-        store.save_preference(data, expected_version=int(current.get("version") or 0) if current else 0, now=now, feedback_ref=task.get("id"))
+        data.pop("title")
+        return store.upsert_preference(data, now=now, feedback_ref=task.get("id"))
     except ValueError:
         return None
-    return data
 
 
 def record_owner_words(store: Any, *, outbox_row: dict[str, Any], text: str, actor: str, channel: str, now_dt: datetime,

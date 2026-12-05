@@ -7,16 +7,18 @@ from typing import Any
 from ..i18n import t
 
 _CSS = """
-:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--muted:#5d6675;--accent:#2f6feb;--ok:#1f9d55;--warn:#d97706;--bad:#dc2626;--line:#e5e8ee}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1218;--card:#171b24;--ink:#e6e9ef;--muted:#9aa3b2;--line:#2a3140}}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:16px}
-main{max-width:860px;margin:0 auto}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:14px}
-h1{font-size:22px;margin:0 0 6px}h2{font-size:15px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 10px}
-.meta{color:var(--muted);font-size:13px}ul{padding-left:18px;margin:6px 0}li{margin:3px 0}
-.status{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--line)}
-.done{color:var(--ok)}.missing{color:var(--bad)}.unknown{color:var(--muted)}.not_applicable{color:var(--muted);text-decoration:line-through}
-.signal{border-left:3px solid var(--accent);padding-left:10px;margin:8px 0}.signal small{color:var(--muted)}
-pre{white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;font-size:13px}
+:root{color-scheme:dark;--bg:#0e0e0e;--ink:#eaeaea;--muted:#a0a0a0;--line:#353535}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#fff;--ink:#171717;--muted:#666;--line:#d4d4d4}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+main{max-width:860px;margin:0 auto}.card{border:1px solid var(--line);padding:16px 18px;margin-bottom:12px}
+h1{font-size:20px;margin:0 0 6px}h2{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;margin:0 0 10px}
+.meta{color:var(--muted);font-size:12px}ul{padding-left:18px;margin:6px 0}li{margin:3px 0}
+.status{display:inline-block;padding:1px 6px;border:1px solid var(--line);font-size:11px}
+.done,.missing,.unknown,.not_applicable{color:var(--muted)}.not_applicable{text-decoration:line-through}
+.signal{border-left:2px solid var(--line);padding-left:10px;margin:8px 0}.signal small{color:var(--muted)}
+pre{white-space:pre-wrap;border:1px solid var(--line);padding:10px;font-size:12px}
+@media (max-width:600px){body{padding:12px}.card{padding:12px}}
 """
 
 
