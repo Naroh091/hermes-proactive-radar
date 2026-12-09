@@ -376,6 +376,71 @@ def test_owner_approved_job_result_always_reaches_the_owner(store):
     assert notice["payload"]["exempt"] is True
 
 
+def test_what_the_owner_told_radar_to_do_is_confirmed_when_it_is_done_whatever_the_plan_says(store):
+    """2026-12-08: asked whether to register a receipt, the owner answered «register it» at 23:06. The step ran by
+    itself (no button: Radar may do it alone), timed out, ran again and did it at 23:35; the plan filed the task done
+    and silent, and the owner never heard."""
+    from conftest import verify_destination
+
+    from radar.jobs.runner import JobOutcome
+    from radar.jobs.service import enqueue_job_for_proposal, record_job_outcome
+
+    cfg = active_config(notifications={"daily_limit": 1})
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="purchase", title="Recibo de 10 USD", summary="", entities={}, expectations=[], checklist=[], now=now)
+    step = {"title": "Registrar el recibo en contabilidad", "rationale": "", "action_class": "local", "operation": "", "when": "", "urgency": "normal", "options": []}
+    silent = {"disposition": "silent", "reason": "low", "importance": "low"}
+
+    def run(proposal_id, outcome, plan, at):
+        if store.get_proposal(proposal_id)["status"] == "pending":
+            store.respond_proposal(proposal_id, decision="accepted", response={"auto": True, "trust": "autonomous"}, now=_iso(at))
+        assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal(proposal_id), option="do", now_dt=at)
+        claimed = store.claim_queued_jobs(_iso(at), _iso(at + timedelta(minutes=10)), 2)[0]
+        record_job_outcome(store, cfg, job=claimed, outcome=outcome, now_dt=at)
+        rt = _runtime(store, cfg, FakeLlm({"radar.plan": [plan]}))
+        return asyncio.run(process_bundle(rt, store.claim_signal_bundles(_iso(at), _iso(at + timedelta(minutes=10)), 5)[0], at))
+
+    # The plan made from the owner's answer offers the step: it is theirs, and says so.
+    answered = act.apply(store, cfg, signals=[], extract=None, existing_task=store.get_task("t1"), now_dt=NOW, preferences=[], owner_bundle=True, owner_ordered=True,
+                         plan=reason.validate_plan(plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "answer"}, proposals=[step], notify=silent)))
+    first = answered.proposals[0]
+    assert store.get_proposal(first)["params"]["owner_ordered"] is True
+    # The first try runs out of time and the plan tries again: the owner hears it fell short, and the second try is still theirs.
+    retry = plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "job"}, notify=silent, message="No dio tiempo a registrarlo; lo intento otra vez.",
+                        proposals=[{**step, "title": "Registrar el recibo en contabilidad, segundo intento"}])
+    assert run(first, JobOutcome("timed_out", error="time budget exhausted"), retry, NOW)["result_notice"] is True
+    # The second try was started by Radar alone as well (it waits out the cooldown between two steps of one task).
+    second = next(p["id"] for p in store.list_proposals(statuses=("waiting",), task_id="t1"))
+    assert store.get_proposal(second)["params"]["owner_ordered"] is True
+    # It is done, nothing is left to decide and the plan would say nothing: the owner is told.
+    done = plan_answer(task_match={"decision": "completes", "task_id": "t1", "why": "job"}, proposals=[], notify=silent, message="Recibo registrado como factura FP2026A10.")
+    later = NOW + timedelta(minutes=20)
+    result = run(second, JobOutcome("succeeded", summary="Registrado.", result={"effects": ["Creada la factura FP2026A10"]}), done, later)
+    assert result["result_notice"] is True
+    notice = store.list_outbox(limit=5)[0]
+    assert notice["payload"]["text"] == "Recibo registrado como factura FP2026A10." and notice["payload"]["exempt"] is True
+
+
+def test_a_step_radar_chose_by_itself_still_follows_the_plan(store):
+    from radar.jobs.runner import JobOutcome
+    from radar.jobs.service import enqueue_job_for_proposal, record_job_outcome
+    from conftest import verify_destination
+
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="purchase", title="Recibo de 10 USD", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title="Mirar el recibo", reason_text="", action_class="read", operation_id="investigate",
+                               params={}, options=[], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="fp1", now=now)
+    store.respond_proposal("p1", decision="accepted", response={"auto": True, "trust": "autonomous"}, now=now)
+    assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal("p1"), option="do", now_dt=NOW)
+    record_job_outcome(store, cfg, job=store.claim_queued_jobs(now, "2026-10-19T10:10:00Z", 2)[0], outcome=JobOutcome("succeeded", summary="Nada nuevo.", result={}), now_dt=NOW)
+    plan = plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "job"}, proposals=[], notify={"disposition": "silent", "reason": "low"}, message="Nada nuevo.")
+    outcome = asyncio.run(process_bundle(_runtime(store, cfg, FakeLlm({"radar.plan": [plan]})), store.claim_signal_bundles(now, "2026-10-19T10:10:00Z", 5)[0], NOW))
+    assert "result_notice" not in outcome and not store.list_outbox(limit=5)
+
+
 def test_drafted_replies_stay_on_the_task_and_show_in_the_notice(store):
     from radar.delivery.notice import build_notice
 

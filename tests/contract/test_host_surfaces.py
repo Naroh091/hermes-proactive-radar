@@ -69,14 +69,11 @@ def test_the_state_database_has_the_shape_lineage_reads(state):
     assert {"conversation_id", "holder", "expires_at"} <= leases
 
 
-def test_the_state_database_can_be_read_only_and_archives_a_session(state):
+def test_the_state_database_can_be_read_only(state):
+    # Archiving a job's session left this shim for the host's storage interface: see test_host_jobs.
     from hermes_state import SessionDB
 
-    db, path = state
     assert "read_only" in inspect.signature(SessionDB.__init__).parameters
-    assert list(inspect.signature(SessionDB.set_session_archived).parameters)[1:3] == ["session_id", "archived"]
-    db.create_session("job-1", source="cli")
-    assert db.set_session_archived("job-1", True) in (True, 1)
 
 
 def test_session_search_keeps_the_parameters_and_envelope_recall_uses(state):
