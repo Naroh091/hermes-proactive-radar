@@ -1,9 +1,9 @@
 name: hermes-proactive-radar
-version: 0.3.2
+version: 0.4.0
 description: Radar anticipates the owner's needs. It turns emails, chat turns and events into long-lived tasks (trips, purchases, work items, commitments), checks them against the owner's facts, delegates bounded read-only work to Hermes sessions, and surfaces concise proposals with buttons on Telegram. External actions always require explicit consent.
 manifest_version: 2
 api_version: 1
-requires_hermes: ">=0.22.0"
+requires_hermes: ">=1.0.0"
 license: MIT
 tags: [radar, followups, tasks, gmail, gateway, safety]
 # Asked for by Hermes at install/enable, never written by the plugin: they let Radar retry its own model calls with

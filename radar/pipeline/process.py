@@ -251,10 +251,33 @@ def _owner_approved_job(store: Any, signal: dict[str, Any]) -> bool:
     if not proposal_id:
         return False
     try:
-        response = store.get_proposal(proposal_id).get("response") or {}
+        proposal = store.get_proposal(proposal_id)
     except KeyError:
         return False
-    return not response.get("auto")
+    return not (proposal.get("response") or {}).get("auto") or _ordered(proposal)
+
+
+def _ordered(proposal: dict[str, Any]) -> bool:
+    """A step Radar started by itself, but because the owner said so: the plan that offered it was made from their
+    answer to a notice, or from the result of a step that was. Its result is owed to them like that of a step they
+    approved with a button. On 2026-12-08 «register it in FacturaScripts» was answered at 23:06; the step ran on its
+    own, timed out, ran again and registered the receipt at 23:35, and the plan filed the task done in silence."""
+    return bool((proposal.get("params") or {}).get("owner_ordered"))
+
+
+def _ordered_now(store: Any, signals: list[dict[str, Any]]) -> bool:
+    """The plan about to be applied carries an order of the owner's: the bundle is their answer to a notice, or the
+    result of a step that came from one (what follows it, a second try or the next step, is still their order)."""
+    if any(s.get("kind") == "user_reply" for s in signals):
+        return True
+    last = signals[-1] if signals else {}
+    proposal_id = (last.get("meta") or {}).get("proposal_id") if last.get("kind") == "job_result" else None
+    if not proposal_id:
+        return False
+    try:
+        return _ordered(store.get_proposal(proposal_id))
+    except KeyError:
+        return False
 
 
 async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> dict[str, Any]:
@@ -421,7 +444,7 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
     result = act.apply(
         store, config, signals=[] if existing_task is not None else kept, extract=extracted, plan=planned,
         now_dt=now_dt, preferences=preferences, existing_task=existing_task, owner_followup=owner_followup, recall=summary.get("recall"),
-        owner_bundle=_owner_bundle(kept),
+        owner_bundle=_owner_bundle(kept), owner_ordered=_ordered_now(store, kept),
         trigger="job_result" if existing_task is not None and all(s.get("kind") in ("job_result", "cron_result") for s in kept) else "",
     )
     if existing_task is not None:

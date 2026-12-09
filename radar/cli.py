@@ -99,7 +99,7 @@ def _connect_cli_mcp_sources(cfg: dict[str, Any]) -> None:
         return
     try:
         from hermes_cli.config import load_config as load_host_config
-        from tools.mcp_tool_discovery import register_mcp_servers
+        from tools.mcp.manager import register_mcp_servers
     except ImportError:
         log.debug("Hermes native MCP discovery is unavailable; using existing host connections")
         return

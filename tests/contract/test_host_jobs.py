@@ -61,3 +61,20 @@ def test_a_failed_or_interrupted_run_is_not_a_success_whatever_it_said():
     assert _run(failed, 1, action_class="external").status == "unknown"
     interrupted = _record({"interrupted": True, "final_response": "halfway"}, exit_code=130)
     assert _run(interrupted, 130).status == "failed"
+
+
+def test_a_finished_jobs_session_leaves_the_owners_lists_through_the_hosts_own_storage():
+    # From 2026-11-23 to 2026-12-09 this call went through a host shim that had lost the method: nothing was archived
+    # and nothing said so. It is exercised here against the real store, so the next move of the surface fails a test.
+    from persistence_assembly import open_persistence, profile_scope
+
+    from radar.jobs.service import archive_job_session, host_archive_session
+
+    with open_persistence(profile_scope()) as persistence:
+        persistence.sessions.create_exclusive("local-radar-contract-job", source="oneshot")
+        assert not persistence.sessions.get("local-radar-contract-job").archived
+    assert host_archive_session("local-radar-contract-job") is True
+    assert archive_job_session("local-radar-contract-job") is True  # again: already archived, still fine
+    with open_persistence(profile_scope()) as persistence:
+        assert persistence.sessions.get("local-radar-contract-job").archived
+    assert archive_job_session("local-radar-no-such-session") is False

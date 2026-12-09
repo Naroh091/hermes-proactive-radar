@@ -329,15 +329,25 @@ def record_job_outcome(store: Any, config: dict[str, Any], *, job: dict[str, Any
 
 def host_archive_session(session_id: str) -> bool:
     """Archive one session in the host's store through its own API (the deliberate archive: the row and its
-    compression lineage are hidden from the session lists, messages kept, the UI told)."""
-    from hermes_constants import get_hermes_home  # type: ignore[import-not-found]  # host package
-    from hermes_state import SessionDB  # type: ignore[import-not-found]
+    compression lineage are hidden from the session lists, messages kept, the UI told).
 
-    db = SessionDB(db_path=get_hermes_home() / "state.db")
-    try:
-        return bool(db.set_session_archived(session_id, True))
-    finally:
-        db.close()  # a handle the host shares is released, not closed: SessionDB.close knows which it is
+    The host's storage interface (``persistence_assembly``, public since Hermes 1.0) is the way in. The
+    ``hermes_state.SessionDB`` class it replaced lost ``set_session_archived`` on 2026-11-23 and from then to
+    2026-12-09 no job session was archived: 350 of them stayed in the owner's lists, who answered inside a dozen,
+    where Radar does not listen."""
+    from persistence_assembly import open_persistence, profile_scope  # type: ignore[import-not-found]  # host package
+
+    with open_persistence(profile_scope()) as persistence:
+        change = persistence.sessions.set_archived(session_id, True)
+        hidden = tuple(getattr(change, "archived_ids", ()) or ())
+        if hidden:
+            try:  # the open session lists drop the row now instead of at their next refresh (no public seam for it yet)
+                from session_retention import emit_session_deleted  # type: ignore[import-not-found]
+
+                emit_session_deleted(persistence.scope.profile_dir, hidden, reason="archive", primary=session_id)
+            except Exception as exc:
+                log.debug("job session %s archived, lists not told: %s", session_id, exc)
+        return bool(getattr(change, "changed", False))
 
 
 def archive_job_session(session_ref: str | None, *, archiver: Callable[[str], bool] | None = None) -> bool:
@@ -350,8 +360,12 @@ def archive_job_session(session_ref: str | None, *, archiver: Callable[[str], bo
         return False
     try:
         return bool((archiver or host_archive_session)(session_id))
+    except ImportError as exc:
+        log.info("job session %s not archived, no host here: %s", session_id, exc)
+        return False
     except Exception as exc:
-        log.info("job session %s not archived: %s", session_id, exc)
+        # Said out loud: a host that moved this surface went unnoticed for sixteen days while it was logged at info.
+        log.warning("job session %s not archived: %s: %s", session_id, type(exc).__name__, exc)
         return False
 
 

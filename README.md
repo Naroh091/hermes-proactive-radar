@@ -69,7 +69,7 @@ Whatever the level, sending email always asks, and paying, booking, deploying an
 
 ## Quick start
 
-You need Hermes Agent 0.22 or later with its gateway connected to at least one messaging platform (that is where Radar writes to you), and at least one mail source: a Gmail MCP server, or a command-line connector such as `gws`.
+You need Hermes Agent 1.0 or later with its gateway connected to at least one messaging platform (that is where Radar writes to you), and at least one mail source: a Gmail MCP server, or a command-line connector such as `gws`.
 
 ```bash
 # 1. Install and enable

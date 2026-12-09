@@ -50,13 +50,13 @@ def test_the_secret_scope_radar_enters_exists():
 
 
 @pytest.fixture()
-def state(tmp_path):
-    from hermes_state import SessionDB
-    from hermes_state_registry import release_or_close
+def state():
+    """The session store of the contract home, opened through the host's storage interface, and its file."""
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
 
-    db = SessionDB(db_path=tmp_path / "state.db")
-    yield db, tmp_path / "state.db"
-    release_or_close(db)
+    with open_persistence(profile_scope(), eager=True) as persistence:
+        yield persistence, get_hermes_home() / "state.db"
 
 
 def test_the_state_database_has_the_shape_lineage_reads(state):
@@ -69,22 +69,35 @@ def test_the_state_database_has_the_shape_lineage_reads(state):
     assert {"conversation_id", "holder", "expires_at"} <= leases
 
 
-def test_the_state_database_can_be_read_only_and_archives_a_session(state):
-    from hermes_state import SessionDB
+def test_the_session_store_reads_through_the_storage_interface_as_the_poller_does():
+    # The safety-net poller and the archive of a job's session (see test_host_jobs) go through ``persistence_assembly``.
+    from persistence.conversation.messages import NewMessage
+    from persistence_assembly import open_persistence, profile_scope
 
-    db, path = state
-    assert "read_only" in inspect.signature(SessionDB.__init__).parameters
-    assert list(inspect.signature(SessionDB.set_session_archived).parameters)[1:3] == ["session_id", "archived"]
-    db.create_session("job-1", source="cli")
-    assert db.set_session_archived("job-1", True) in (True, 1)
+    from radar.sources.session import HostSessions
+
+    with open_persistence(profile_scope()) as persistence:
+        persistence.sessions.create_exclusive("radar-contract-chat", source="telegram")
+        for role, text in (("user", "book the hotel"), ("assistant", "booked")):
+            persistence.messages.append("radar-contract-chat", NewMessage.from_live({"role": role, "content": text}))
+    reader = HostSessions()
+    try:
+        rows = reader.list_sessions_rich(limit=20, order_by_last_active=True, exclude_sources=["cron"])
+        assert "radar-contract-chat" in {str(row.get("id") or row.get("session_id")) for row in rows}
+        assert next(row for row in rows if str(row.get("id") or row.get("session_id")) == "radar-contract-chat")["source"] == "telegram"
+        latest = reader.get_messages("radar-contract-chat", latest=True, limit=40)
+        assert [(m["role"], m["content"]) for m in latest] == [("user", "book the hotel"), ("assistant", "booked")]
+        assert isinstance(latest[0]["id"], int)
+        assert [m["role"] for m in reader.get_messages("radar-contract-chat", after_id=latest[0]["id"], limit=200)] == ["assistant"]
+    finally:
+        reader.close()
 
 
 def test_session_search_keeps_the_parameters_and_envelope_recall_uses(state):
     from tools.session_search_tool import session_search
 
     assert {"query", "limit", "role_filter", "session_id", "around_message_id", "window"} <= set(inspect.signature(session_search).parameters)
-    db, _ = state
-    answer = json.loads(session_search(query="nothing here", limit=1, db=db))
+    answer = json.loads(session_search(query="nothing here", limit=1))
     assert answer["success"] is True and isinstance(answer.get("results"), list)
 
 
@@ -125,6 +138,6 @@ def test_the_panel_routes_are_behind_the_dashboards_auth():
 
 
 def test_discovery_reads_the_cache_the_host_writes():
-    from tools import mcp_schema_cache
+    from tools.mcp import schema
 
-    assert mcp_schema_cache._CACHE_FILENAME == "mcp_schema_cache.json"
+    assert schema._CACHE_FILENAME == "mcp_schema_cache.json"

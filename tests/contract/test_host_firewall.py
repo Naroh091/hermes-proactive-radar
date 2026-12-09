@@ -8,9 +8,9 @@ from pathlib import Path
 import yaml
 
 import hermes_cli.plugins as host_plugins
-import toolsets
-from tools.mcp_tool_schema import mcp_prefixed_tool_name
-from tools.tool_search_validation import normalize_tool_call_entries
+from tools import toolsets
+from tools.deferral import normalize_tool_call_entries
+from tools.mcp.schema import mcp_prefixed_tool_name
 
 from radar.jobs import firewall
 from radar.jobs.firewall import guard_tool_call, tool_stem
@@ -84,5 +84,5 @@ def test_the_tool_call_bridge_names_the_real_tool():
     """Most MCP calls of a job travel through ``tool_call``; the host unwraps it so the hook judges the tool behind it."""
     entries, error = normalize_tool_call_entries({"calls": [{"name": "mcp__gmail__send_email", "arguments": {"to": "a"}}]})
     assert error is None and entries[0]["name"] == "mcp__gmail__send_email"
-    source = (Path(host_bootstrap.HOST).expanduser() / "model_tools.py").read_text(encoding="utf-8")
+    source = (Path(host_bootstrap.HOST).expanduser() / "tools" / "calls.py").read_text(encoding="utf-8")
     assert "every downstream hook (pre/post, edit" in source and "sees the real tool name" in source
