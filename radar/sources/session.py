@@ -107,6 +107,34 @@ def record_subagent(store: Any, config: dict[str, Any], event: dict[str, Any], n
     )
 
 
+class HostSessions:
+    """The host's session store, read-only, through its storage interface (``persistence_assembly``, public since
+    Hermes 1.0; the ``hermes_state.SessionDB`` class this used before is a stand-in on its way out)."""
+
+    def __init__(self) -> None:
+        from hermes_constants import get_hermes_home  # type: ignore[import-not-found]  # host package
+        from persistence_assembly import open_persistence_reader  # type: ignore[import-not-found]
+
+        self._handle = open_persistence_reader(get_hermes_home())
+        self._reader = self._handle.__enter__()
+
+    def list_sessions_rich(self, *, limit: int = 20, order_by_last_active: bool = False, exclude_sources: Any = ()) -> list[dict[str, Any]]:
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow  # type: ignore[import-not-found]
+
+        query = SessionQuery(exclude_sources=tuple(exclude_sources or ()),
+                             order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT)
+        return [entry.as_list_row() for entry in self._reader.sessions.list_sessions(query, SessionWindow(limit=limit))]
+
+    def get_messages(self, session_id: str, *, limit: int | None = None, latest: bool = False, after_id: int | None = None) -> list[dict[str, Any]]:
+        from persistence.conversation.messages import TranscriptRead  # type: ignore[import-not-found]
+
+        request = TranscriptRead(limit=limit, latest=latest, after_id=after_id)
+        return [row.as_wire_row() for row in self._reader.messages.read_transcript(session_id, request)]
+
+    def close(self) -> None:
+        self._handle.__exit__(None, None, None)
+
+
 class SessionDbPoller(SourceAdapter):
     """Safety net for turns produced by processes where the hooks did not fire (other profiles, crashes)."""
 
@@ -123,8 +151,7 @@ class SessionDbPoller(SourceAdapter):
     def _open(self) -> Any:
         if self.db_factory is not None:
             return self.db_factory()
-        from hermes_state import SessionDB  # host internal reader, used read-only
-        return SessionDB(read_only=True)
+        return HostSessions()
 
     def sync(self, now_dt: datetime) -> SyncResult:
         result = SyncResult(cursor=dict(self.cursor))

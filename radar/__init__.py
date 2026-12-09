@@ -636,7 +636,7 @@ def register(ctx):
     ctx.register_hook("on_session_start", lambda **kw: on_session_start(ctx, **kw))
     ctx.register_hook("post_llm_call", lambda **kw: capture_turn(ctx, **kw))
     ctx.register_hook("subagent_stop", lambda **kw: capture_subagent(ctx, **kw))
-    ctx.register_hook("post_compaction", lambda **kw: on_compaction(ctx, **kw))  # hosts before 0.23 never fire it
+    ctx.register_hook("post_compaction", lambda **kw: on_compaction(ctx, **kw))
     ctx.register_hook("pre_gateway_dispatch", lambda **kw: on_gateway_event(ctx, **kw))
     # pre_llm_call only binds a job's session to its mark; it never injects context. Radar used to inject its
     # open decisions into every interactive turn so the assistant could resolve "yes"/"merge it" against them,
