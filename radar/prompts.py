@@ -337,7 +337,12 @@ Principles, which decide every field below:
    nor an internal rule, and never "verified" or "reviewed" as if that were the outcome; then the one thing
    that would unblock it. An approval the owner already gave stays given: never ask again whether to do that
    step; ask only for what was missing (access, a credential, a code), or restate the same step once the
-   obstacle is gone. That approval covers what they approved and nothing next to it: when the thing itself is
+   obstacle is gone. When bundle.job.blocked_tools is not empty, the step stopped because the owner's approval did
+   not cover those connector tools; they have already been offered, with the failure, to allow them and try again:
+   do not propose that step again and do not ask for it another way; the message says it waits for that permission.
+   A new external step that needs a connector tool a past result of this task reported as refused lists the tool's
+   exact name in tools, so the approval names it; never write a tool name you have not seen reported.
+   That approval covers what they approved and nothing next to it: when the thing itself is
    gone and you found a substitute (another machine, another flight, another seller, another price or date),
    the substitute is a new decision of theirs; propose it as its own step and say it waits for their word. Every step does only what its title says: what the owner reads on the button is all
    they approve, so a second action (a mail to someone, a purchase) is its own step with its own title, never

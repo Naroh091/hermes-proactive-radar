@@ -190,6 +190,42 @@ def allowed_tools_for(operation_id: Any) -> str:
     return ""
 
 
+GRANT_NAME = re.compile(r"^mcp__[a-z0-9_.-]{1,60}__[a-z0-9_.-]{1,60}$")  # a connector's tool, by its full name
+MAX_GRANTS = 3
+
+
+def granted_tools(proposal: Any) -> list[str]:
+    """The tools the owner's approval of this step names besides what its operation opens (``params.grant_tools``):
+    full names of connector tools, never a shell command or a built-in. The approval is of this step alone."""
+    params = (proposal or {}).get("params") if isinstance(proposal, dict) else None
+    names = [str(name or "").strip().lower() for name in ((params or {}).get("grant_tools") or [])]
+    return [name for name in dict.fromkeys(names) if GRANT_NAME.match(name)][:MAX_GRANTS]
+
+
+def allowed_tools_for_step(proposal: Any) -> str:
+    """What a consented external step may use: the tools of its operation plus the ones the approval named. On
+    2026-12-11 the owner approved «recreate the DNS record» twice; the step's operation opened no tool, the connector
+    it needed was refused both times, and nothing in the approval could have opened it."""
+    proposal = proposal if isinstance(proposal, dict) else {}
+    names = [part for part in allowed_tools_for(proposal.get("operation_id")).split(",") if part]
+    return ",".join(dict.fromkeys(names + granted_tools(proposal)))
+
+
+def grantable(tool_name: Any, job: Mapping[str, Any] | None, refusal: Mapping[str, Any] | None) -> bool:
+    """A refusal the owner could lift by naming the tool: a connector's tool, in a step they approved, refused only
+    because no grant covered it (never one refused for touching secrets, the machine or Radar's own database)."""
+    name = str(tool_name or "").strip().lower()
+    if not refusal or not job or str(job.get("action_class") or "").lower() != "external" or not GRANT_NAME.match(name):
+        return False
+    return str(refusal.get("message") or "") == block_message(tool_name, "external")
+
+
+def tool_label(tool_name: Any) -> str:
+    """``mcp__cloudflare_naroh__execute`` → ``cloudflare_naroh``: the connector, which is what the owner knows it by."""
+    parts = str(tool_name or "").split("__")
+    return parts[1] if len(parts) >= 3 and parts[0] == "mcp" else str(tool_name or "")
+
+
 def child_env(action_class: Any, allow: str = "") -> dict[str, str]:
     """The variables a job child carries so the firewall knows what the step is allowed to do."""
     env = {JOB_ENV: "1", CLASS_ENV: str(action_class or "read").lower()}

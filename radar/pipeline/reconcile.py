@@ -168,6 +168,9 @@ def reconcile(store: Any, task_id: str, candidates: list[dict[str, Any]], now: s
         if any(same_family(fam, other) for other in in_flight):
             continue
         best = _best(fam, open_rows, taken)
+        if best is not None and _is_grant(best):
+            taken.add(best["id"])  # the owner was offered this very step with the tool it needs: it stands as it is
+            continue
         if best is not None and _is_ask(best) and not _is_ask(item):
             taken.add(best["id"])  # the open ask already asks it, and records the answer: it stands as it is
             continue
@@ -183,15 +186,22 @@ def reconcile(store: Any, task_id: str, candidates: list[dict[str, Any]], now: s
                 taken.add(prior["id"])
                 entry.update({"restore_id": prior["id"], "existing_status": "sent", "existing_expires_at": ""})
         kept.append(entry)
-    superseded = [r["id"] for r in open_rows if r["id"] not in taken and not _scheduled_later(r, now)]
+    superseded = [r["id"] for r in open_rows if r["id"] not in taken and not _scheduled_later(r, now) and not _is_grant(r)]
     return kept, superseded
+
+
+def _is_grant(row: dict[str, Any]) -> bool:
+    """A step offered again with the tool it was refused named in the approval (``jobs.service._offer_grant``). Only
+    the owner settles it: a re-plan neither rewrites it nor takes it back."""
+    params = row.get("params") if isinstance(row.get("params"), dict) else {}
+    return bool(params.get("grant_tools") and params.get("retry_of"))
 
 
 def dedupe_open(store: Any, task_id: str, now: str) -> int:
     """Keep one open step per family (the newest; of a question, the newest ask) and withdraw the rest. Returns how
     many were withdrawn."""
     rows = [r for r in store.list_proposals(task_id=task_id, limit=200) if r.get("status") in OPEN]
-    rows.sort(key=lambda r: (_is_ask(r), str(r.get("created_at") or ""), str(r.get("id") or "")), reverse=True)
+    rows.sort(key=lambda r: (_is_grant(r), _is_ask(r), str(r.get("created_at") or ""), str(r.get("id") or "")), reverse=True)
     keepers: list[Family] = []
     withdraw: list[str] = []
     for row in rows:

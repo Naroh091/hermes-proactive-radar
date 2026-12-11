@@ -77,7 +77,7 @@ def _synthetic_extract_from_job(signal: dict[str, Any], task: dict[str, Any]) ->
         "entities": {}, "expectations": [], "facts_learned": [], "proposed_reply": meta.get("proposed_reply", ""),
         "keep_full_content": False, "needs_thread": False,
         "job": {"status": meta.get("status"), "step": " ".join(str(signal.get("title") or "").split("] ", 1)[-1].split()),
-                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""),
+                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""), "blocked_tools": list(meta.get("blocked_tools") or []),
                 "findings": meta.get("findings", []), "refs": meta.get("refs", []),
                 "next_steps": meta.get("next_steps", []), "effects": meta.get("effects", []),
                 "branch": meta.get("branch", ""), "repo": meta.get("repo", ""), "pr": meta.get("pr", ""), "base": meta.get("base", "")},

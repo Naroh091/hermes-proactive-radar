@@ -98,10 +98,10 @@ def job_session(store: Any, session_id: Any, *, user_message: Any = None) -> dic
         return None
     allow = ""
     if job.get("action_class") == "external" and job.get("proposal_id"):
-        from .firewall import allowed_tools_for
+        from .firewall import allowed_tools_for_step
 
         try:
-            allow = allowed_tools_for(store.get_proposal(job["proposal_id"]).get("operation_id"))
+            allow = allowed_tools_for_step(store.get_proposal(job["proposal_id"]))
         except Exception:
             allow = ""
     found = {"job_id": str(job.get("id") or ""), "action_class": str(job.get("action_class") or "read"), "allow": allow}

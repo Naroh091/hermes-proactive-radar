@@ -495,7 +495,17 @@ def guard(ctx, **event) -> dict[str, str] | None:
             extra = list(((_enabled(ctx) or {}).get("jobs") or {}).get("allow_tools") or [])
         except Exception:
             extra = []
-    return guard_tool_call(str(event.get("tool_name") or ""), event.get("args"), job=job, extra_allow=extra)
+    refusal = guard_tool_call(str(event.get("tool_name") or ""), event.get("args"), job=job, extra_allow=extra)
+    if refusal is not None and job is not None and job.get("job_id"):
+        try:
+            from .jobs.firewall import grantable
+
+            if grantable(event.get("tool_name"), job, refusal):
+                # Kept so the owner can be offered exactly this tool for exactly this step.
+                _store(ctx).note_blocked_tool(str(job["job_id"]), str(event.get("tool_name") or ""), iso(utc_now()))
+        except Exception as exc:
+            log.debug("refused tool not noted: %s", exc)
+    return refusal
 
 
 def capture_turn(ctx, **event) -> None:

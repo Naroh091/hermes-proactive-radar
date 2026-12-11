@@ -924,6 +924,7 @@ def apply(
                       "message": plan.get("message", ""), "urgency": urgency, "importance": item_importance,
                       **({"owner_followup": True} if owner_followup else {}),
                       **({"owner_ordered": True} if owner_ordered else {}),  # what the owner told Radar to do: its result is owed to them
+                      **({"grant_tools": list(item["tools"])} if item.get("tools") and item.get("action_class") == "external" else {}),
                       **({"correction": True} if correction and item.get("operation") == "inform" else {}),
                       **({"ask": True} if item.get("ask") else {}),
                       **({"protected": True} if item.get("protected") else {}),  # a security flag: crosses quiet hours
