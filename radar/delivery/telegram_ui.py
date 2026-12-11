@@ -197,6 +197,7 @@ async def handle_callback(rt: Any, update: Any, context: Any = None) -> None:
         await query.answer(str(result.get("text", ""))[:200])
     except Exception:
         pass
+    plan_from_answer(rt, result)
     message = getattr(query, "message", None)
     if message is None or result.get("outcome") == "stale":
         return
@@ -359,6 +360,7 @@ async def handle_text_reply(rt: Any, event: Any) -> dict[str, Any] | None:
         return None
     actor = f"{home}:{getattr(source, 'user_id', '')}"
     result, _, hand_over = await settle_words(rt, row, text, actor, home)
+    plan_from_answer(rt, result, row)
     if hand_over:
         return to_agent(rt, row, text)
     ack = str(result.get("text") or "")
@@ -463,6 +465,23 @@ def launch_now(rt: Any, outbox_id: Any) -> bool:
         log.warning("radar next: not sent at once (%s); the next tick sends it", exc)
         return False
     return True
+
+
+ANSWERED = ("answered", "own_answer", "accepted", "declined", "noted", "unclear", "acknowledged")
+
+
+def plan_from_answer(rt: Any, result: dict[str, Any] | None, row: dict[str, Any] | None = None) -> bool:
+    """The owner just acted on a task (a button, a sentence): the plan that follows is made now, outside the tick,
+    instead of waiting its turn behind reviews and mail. True when it was launched; the tick does it otherwise."""
+    scheduler = getattr(rt, "scheduler", None)
+    result = result or {}
+    if scheduler is None or not hasattr(scheduler, "answer_now") or result.get("outcome") not in ANSWERED:
+        return False
+    proposal = result.get("proposal") if isinstance(result.get("proposal"), dict) else {}
+    task_id = str(proposal.get("task_id") or (row or {}).get("task_id") or ((row or {}).get("payload") or {}).get("task_id") or "")
+    if not task_id:
+        return False
+    return _submit(rt, scheduler.answer_now(task_id), name="radar answer")
 
 
 def _submit(rt: Any, coroutine: Any, *, name: str) -> bool:
