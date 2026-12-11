@@ -208,3 +208,47 @@ def test_an_inferred_rule_applies_on_its_own_only_when_it_makes_something_louder
     silent = new_preference("p2", instruction="x", scope={"sender": "a@b.c"}, effect="silent", origin="inferred", status="active")
     with pytest.raises(ValueError):
         store.save_preference(silent, expected_version=0, now=T)
+
+
+def test_a_reply_in_the_owners_words_is_acknowledged_by_the_reader_that_understood_it(store):
+    """2026-12-11: «ignore it» and «I'll probably leave the project» were both answered «Understood. I'll take it from
+    what you said.», a fixed sentence that says nothing of what was understood."""
+    from radar.delivery.feedback import merge, validate_intent
+    from radar.delivery.telegram_ui import handle_text_reply
+    from radar.prompts import INTENT_SYSTEM
+
+    cfg = active_config()
+    _mail_task(store, "t1", "Dossier pendiente de las bases")
+    now = "2026-10-19T10:00:00Z"
+    store.create_task_proposal(proposal_id="q1", task_id="t1", title="¿Envías las 4 bases del dossier?", reason_text="", action_class="read", operation_id="ask",
+                               params={}, options=[{"id": "si", "label": "Sí, las envío"}, {"id": "no_tengo", "label": "No las tengo a mano"}],
+                               urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="q1", now=now, batch_key="now")
+    transports = _sent_reminder(store, cfg)
+    sent: list[str] = []
+
+    async def sender(destination, payload):
+        sent.append(payload["text"])
+        return DeliveryReceipt("ack-1")
+
+    transports.register("telegram", sender)
+    read = {"intent": "answer", "proposal_index": 0, "option": "", "reason": "drops it", "say": "Vale, dejo el dossier como está."}
+    rt = _rt(store, cfg, transports, answers=[read])
+    assert asyncio.run(handle_text_reply(rt, _event("ignóralo, ya no hace falta")))["action"] == "skip"
+    assert sent == ["Vale, dejo el dossier como está."]
+    assert store.get_proposal("q1")["response"]["own_words"] is True
+    # What the reader would say is dropped when it is not a clean sentence or when its reading is overruled.
+    assert validate_intent({**read, "say": "x" * 400})["say"] == "" and validate_intent({**read, "say": "<b>hola</b>"})["say"] == ""
+    overruled = merge({"intent": "reject"}, validate_intent({**read, "intent": "approve", "say": "Perfecto, lo hago."}), "no, no lo hagas", [])
+    assert overruled["intent"] != "approve" and overruled["say"] == ""
+    assert "say is what the assistant answers back right away" in " ".join(INTENT_SYSTEM.split())
+
+
+def test_without_the_readers_sentence_the_acknowledgement_promises_nothing(store):
+    from radar.delivery.responses import answer_in_own_words
+
+    cfg = active_config()
+    _mail_task(store, "t1", "Dossier pendiente de las bases")
+    store.create_task_proposal(proposal_id="q1", task_id="t1", title="¿Envías las bases?", reason_text="", action_class="read", operation_id="ask", params={},
+                               options=[{"id": "si", "label": "Sí"}], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="q1",
+                               now="2026-10-19T10:00:00Z", batch_key="now")
+    assert answer_in_own_words(store, cfg, proposal_id="q1", words="ignóralo", actor="telegram:7", now_dt=NOW)["text"] == "Anotado."

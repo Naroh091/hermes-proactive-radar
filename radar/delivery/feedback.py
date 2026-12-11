@@ -19,6 +19,7 @@ from ..prompts import INTENT_SYSTEM
 
 log = logging.getLogger(__name__)
 OPEN_PROPOSAL = ("pending", "sent", "snoozed")
+SAY_LIMIT = 200  # the reader's own acknowledgement: one sentence, sent as written
 _TAGS = re.compile(r"<[^>]+>")
 
 _EDIT = re.compile(r"m[áa]s breve|m[áa]s corto|cambia|corrige|reescribe|edita|shorter|rewrite|change it|edit")
@@ -140,8 +141,10 @@ def validate_intent(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or raw.get("intent") not in INTENTS:
         raise ValueError("invalid intent")
     index = raw.get("proposal_index", 0)
+    say = " ".join(str(raw.get("say") or "").split())
     return {"intent": raw["intent"], "proposal_index": int(index) if isinstance(index, int) else 0, "reason": str(raw.get("reason") or "")[:200],
-            "option": str(raw.get("option") or "").strip().lower()[:64], "rule": raw.get("rule") is True}
+            "option": str(raw.get("option") or "").strip().lower()[:64], "rule": raw.get("rule") is True,
+            "say": say if 0 < len(say) <= SAY_LIMIT and "<" not in say and ">" not in say else ""}
 
 
 def trivial(text: str) -> bool:
@@ -230,6 +233,7 @@ def merge(floor: dict[str, Any], verdict: dict[str, Any], text: str, decisions: 
     lowered = " ".join(str(text or "").split()).lower()
     out = dict(verdict)
     out["source"] = "model"
+    read_as = out["intent"]
     if floor.get("rule"):
         out["rule"] = True  # a line drawn through a kind of thing is a rule whatever the model made of the answer
     if out["intent"] == "approve" and ((floor.get("intent") == "reject" and has_negation(lowered)) or _negated_approval(lowered)):
@@ -246,6 +250,8 @@ def merge(floor: dict[str, Any], verdict: dict[str, Any], text: str, decisions: 
         target = decisions[index - 1] if index else (open_ones[0] if len(open_ones) == 1 else None)
         if target is None or out["option"] not in {a["id"].lower() for a in target.get("answers") or []}:
             out["option"] = ""
+    if out["intent"] != read_as:
+        out["say"] = ""  # the reading was overruled: what the reader would have said no longer fits
     return out
 
 

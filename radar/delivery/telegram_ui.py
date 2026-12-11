@@ -310,6 +310,11 @@ async def settle_words(rt: Any, row: dict[str, Any], text: str, actor: str, home
     # A lasting rule in the reply (the whole of it, or beside its answer) becomes a preference.
     result = await learn_from_reply(rt, intent=intent, text=text, task_id=row.get("task_id") or (row.get("payload") or {}).get("task_id"),
                                     actor=actor, now_dt=rt.clock(), result=result, outbox_row=row)
+    said = str(intent.get("say") or "") if intent.get("source") == "model" else ""
+    if said and result.get("outcome") in SPOKEN_BACK:
+        # The owner is answered by the reader that understood them, in their language and about what they said; the
+        # fixed sentence it replaces («Understood. I'll take it from what you said.») said the same to everything.
+        result = {**result, "text": said}
     heard = False
     if result.get("outcome") == "accepted":
         with_followup(result, _after_accept(rt, result, "do"))
@@ -467,6 +472,7 @@ def launch_now(rt: Any, outbox_id: Any) -> bool:
     return True
 
 
+SPOKEN_BACK = ("own_answer", "noted", "declined", "acknowledged")  # outcomes acknowledged in the reader's own sentence
 ANSWERED = ("answered", "own_answer", "accepted", "declined", "noted", "unclear", "acknowledged")
 
 
