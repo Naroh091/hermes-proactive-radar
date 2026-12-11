@@ -42,10 +42,10 @@ def test_an_unanswered_decision_expires_and_its_task_sleeps_a_week(store):
     store.upsert_followup(followup_id="task:t1:review", goal_id="tasks", goal_title="Task reviews", reason="next_step", subject_key="task:t1",
                           next_check_at="2026-10-20T10:00:00Z", expires_at="2026-11-20T10:00:00Z", assumptions={"kind": "task_review", "task_id": "t1"},
                           now=NOW_S, task_id="t1", timezone="UTC")
-    assert run(store, cfg, NOW + timedelta(hours=47)) == {"unanswered": 0, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0}
+    assert run(store, cfg, NOW + timedelta(hours=47)) == {"unanswered": 0, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}
     assert store.get_proposal("q")["status"] == "sent" and store.get_task("t1")["status"] == "needs_user"
     later = NOW + timedelta(hours=49)
-    assert run(store, cfg, later) == {"unanswered": 1, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0}
+    assert run(store, cfg, later) == {"unanswered": 1, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}
     expired = store.get_proposal("q")
     assert expired["status"] == "expired" and expired["params"]["expired_reason"] == "unanswered"
     task = store.get_task("t1")
@@ -71,7 +71,7 @@ def test_stale_news_expires_after_a_day_and_scheduled_news_waits(store):
     _proposal(store, "later-news", "t1", "Recordatorio de la gala", operation="inform", created=old, params={"deliver_after": _iso(NOW + timedelta(days=1))})
     _proposal(store, "fresh-news", "t1", "Llegó el pedido", operation="inform", created=_iso(NOW - timedelta(hours=1)))
     _proposal(store, "words", "t1", "¿Positiva o negativa?", operation="inform", created=old, params={"ask": True})
-    assert run(store, cfg, NOW) == {"unanswered": 0, "stale_news": 2, "parked": 0, "idle_reviewed": 0, "idle_parked": 0}
+    assert run(store, cfg, NOW) == {"unanswered": 0, "stale_news": 2, "parked": 0, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}
     statuses = {pid: store.get_proposal(pid)["status"] for pid in ("old-news", "sent-news", "later-news", "fresh-news", "words")}
     assert statuses == {"old-news": "expired", "sent-news": "expired", "later-news": "pending", "fresh-news": "pending", "words": "pending"}
     assert store.get_proposal("old-news")["params"]["expired_reason"] == "stale_news"
@@ -83,7 +83,7 @@ def test_the_tick_runs_the_decay(store):
     _task(store, "t1")
     _proposal(store, "q", "t1", "¿Lo atacamos hoy?", status="sent")
     stats = asyncio.run(Scheduler(store, cfg, worker_id="w", clock=lambda: NOW + timedelta(hours=49)).tick())
-    assert stats["decayed"] == {"unanswered": 1, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0} and store.get_task("t1")["status"] == "snoozed"
+    assert stats["decayed"] == {"unanswered": 1, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0} and store.get_task("t1")["status"] == "snoozed"
 
 
 def test_queued_work_waits_for_the_daily_cap_instead_of_asking(store, tmp_path):
@@ -114,8 +114,8 @@ def test_news_whose_deadline_passed_in_the_queue_is_never_told(store):
     store.set_task_status("meet", "done", now="2026-10-19T09:56:00Z")
     _proposal(store, "cancelled", "meet", "Brightbot ha cancelado la reunión de las 14:00", operation="inform", created="2026-10-19T09:56:00Z",
               params={"message": "Brightbot ha cancelado la reunión de las 14:00 de hoy.", "urgency": "today"})
-    assert run(store, cfg, NOW) == {"unanswered": 0, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0}  # 12:00 local: still worth telling
-    assert run(store, cfg, NOW + timedelta(hours=3, minutes=5)) == {"unanswered": 0, "stale_news": 1, "parked": 0, "idle_reviewed": 0, "idle_parked": 0}  # the meeting hour passed
+    assert run(store, cfg, NOW) == {"unanswered": 0, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}  # 12:00 local: still worth telling
+    assert run(store, cfg, NOW + timedelta(hours=3, minutes=5)) == {"unanswered": 0, "stale_news": 1, "parked": 0, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}  # the meeting hour passed
     assert store.get_proposal("cancelled")["params"]["expired_reason"] == "stale_news"
     # News born after the deadline (a late payment collected) is not stale by this rule: it still gets its line.
     store.create_task(task_id="inv", kind="other", title="Factura 1234", summary="", entities={}, expectations=[], checklist=[],
@@ -131,14 +131,14 @@ def test_the_decisions_queued_behind_an_ignored_question_expire_with_it_and_the_
     _task(store, "ebay")
     _proposal(store, "q1", "ebay", "¿Quieres conservar la cuenta de eBay?", status="sent")
     _proposal(store, "q2", "ebay", "¿Pediste tú el restablecimiento de contraseña?", created="2026-10-19T18:00:00Z")
-    assert run(store, cfg, NOW + timedelta(hours=49)) == {"unanswered": 2, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0}
+    assert run(store, cfg, NOW + timedelta(hours=49)) == {"unanswered": 2, "stale_news": 0, "parked": 1, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}
     assert store.get_proposal("q1")["params"]["expired_reason"] == "unanswered" and store.get_proposal("q2")["params"]["expired_reason"] == "unanswered"
     assert store.get_task("ebay")["status"] == "snoozed"
     # The assistant's own queued work is not the owner's silence: it survives, and keeps its task awake.
     _task(store, "busy")
     _proposal(store, "q3", "busy", "¿Seguimos?", status="sent")
     _proposal(store, "work", "busy", "Revisar la actividad reciente de la cuenta", operation="investigate", batch_key="auto", created="2026-10-19T18:00:00Z")
-    assert run(store, cfg, NOW + timedelta(hours=49)) == {"unanswered": 1, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0}
+    assert run(store, cfg, NOW + timedelta(hours=49)) == {"unanswered": 1, "stale_news": 0, "parked": 0, "idle_reviewed": 0, "idle_parked": 0, "woken": 0, "owed": 0}
     assert store.get_proposal("work")["status"] == "pending" and store.get_task("busy")["status"] == "needs_user"
     assert "¿Pediste tú el restablecimiento de contraseña?" in task_context(store, store.get_task("ebay"))["unanswered_by_owner"]
 
