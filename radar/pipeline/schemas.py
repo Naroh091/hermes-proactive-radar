@@ -146,6 +146,7 @@ INTENT_SCHEMA = _obj(
         "option": _STR,
         "reason": _STR,
         "rule": _BOOL,  # besides its answer, the reply lays down a lasting rule ("the ones from X yes, the others no")
+        "say": _STR,  # the sentence sent back to the owner at once, written by the reader that understood the reply
     },
     required=["intent", "proposal_index", "reason"],
 )
