@@ -127,16 +127,23 @@ def test_the_floor_keeps_its_guarantees_over_the_model(store):
     assert merge(classify("manda"), {"intent": "approve", "proposal_index": 0, "option": "send", "reason": ""}, "manda", decisions)["option"] == "send"  # the only open one
 
 
-def test_trivial_replies_never_reach_the_model_and_the_floor_stands_in_without_it(store):
+def test_the_model_reads_even_a_one_word_reply_and_the_floor_stands_in_without_it(store):
     cfg = active_config()
     transports = _notice(store, cfg, [("q", "check", [{"id": "ok", "label": "Sí, es correcto"}, {"id": "wrong", "label": "No, es un error"}], "¿Es correcto?")])
     for text in ("2", "no", "sí", "ok gracias", "mejor mañana", "ya está"):
         assert trivial(text), text
     for text in ("Elimina el repo si existe y olvida este tema", "yes, go ahead with the second one", "mejor restríngelo al equipo de datos"):
         assert not trivial(text), text
-    rt = _rt(store, cfg, transports, answers=[{"intent": "approve", "proposal_index": 1, "reason": "never consulted"}])
+    # The model reads the reply however short it is (the owner's rule, 2026-12-11); a «no» it misreads as a yes still
+    # approves nothing, because a negation in the words overrules it.
+    rt = _rt(store, cfg, transports, answers=[{"intent": "reject", "proposal_index": 1, "reason": "a plain no"},
+                                              {"intent": "approve", "proposal_index": 1, "reason": "misread"}])
     handled = asyncio.run(handle_text_reply(rt, _event("no")))
-    assert handled["action"] == "skip" and store.get_proposal("q")["response"]["option"] == "wrong" and rt.llm.calls == []
+    assert handled["action"] == "skip" and store.get_proposal("q")["response"]["option"] == "wrong" and len(rt.llm.calls) == 1
+    store.create_task_proposal(proposal_id="q0", task_id="t1", title="¿Otra cosa?", reason_text="", action_class="external", operation_id="web.act",
+                               params={}, options=[{"id": "do", "label": "Hazlo"}, {"id": "no", "label": "No"}], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="q0", now=T, batch_key="now")
+    misread = asyncio.run(understand(rt.gate, "no", outbox_row={"payload": {"proposal_ids": ["q0"], "text": "¿Otra cosa?"}, "task_id": "t1", "kind": "notice"}, store=store))
+    assert misread["intent"] != "approve" and misread["source"] == "model"
     # Without a model (the CLI, an outage) the floor decides: an imperative is for the agent.
     store.create_task_proposal(proposal_id="q2", task_id="t1", title="¿Y esto?", reason_text="", action_class="read", operation_id="check",
                                params={}, options=[{"id": "ok", "label": "Sí"}, {"id": "wrong", "label": "No"}], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="q2", now=T, batch_key="now")
