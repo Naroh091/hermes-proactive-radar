@@ -197,8 +197,10 @@ def names_the_action(text: str, decisions: list[dict[str, Any]]) -> tuple[int, s
 
 
 async def understand(gate: Any, text: str, *, outbox_row: dict[str, Any], store: Any, language: str = "es") -> dict[str, Any]:
-    """What the owner meant: the floor for a trivial reply or when the model is unavailable; otherwise the model, in any
-    language, with the message and its decisions as context, merged with the floor's guarantees. On 2026-11-06 the floor
+    """What the owner meant: the model reads every reply, in any language, with the message and its decisions as
+    context, merged with the floor's guarantees; the floor alone only when the model is unavailable. Until 2026-12-11 a
+    reply of up to three words that looked like a plain yes or no skipped the model: «no, ignóralo» was read by a regex
+    and answered with a fixed sentence, which the owner had asked not to get. On 2026-11-06 the floor
     alone read «Elimina el repo si existe y olvida este tema» as a yes («si existe») and confirmed a check instead of
     passing the order on; and the floor only speaks Spanish and English."""
     floor = classify(text)
@@ -208,8 +210,8 @@ async def understand(gate: Any, text: str, *, outbox_row: dict[str, Any], store:
     named = names_the_action(text, decisions)
     if named is not None:
         floor.update({"intent": "approve", "proposal_index": floor.get("proposal_index") or named[0], "option": named[1]})
-    if trivial(text) or gate is None or not getattr(gate, "available", False):
-        return floor
+    if gate is None or not getattr(gate, "available", False):
+        return floor  # no model to read it: the floor stands in, and only then
     data = {
         "reply": " ".join(str(text or "").split())[:1000],
         "message": " ".join(_TAGS.sub("", str(payload.get("text") or "")).split())[:600],

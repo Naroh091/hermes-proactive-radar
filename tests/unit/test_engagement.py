@@ -252,3 +252,18 @@ def test_without_the_readers_sentence_the_acknowledgement_promises_nothing(store
                                options=[{"id": "si", "label": "Sí"}], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="q1",
                                now="2026-10-19T10:00:00Z", batch_key="now")
     assert answer_in_own_words(store, cfg, proposal_id="q1", words="ignóralo", actor="telegram:7", now_dt=NOW)["text"] == "Anotado."
+
+
+def test_a_short_reply_is_read_by_the_model_too(store):
+    """2026-12-11: «no, ignóralo» is two words that start with a no, so a regex read it and a fixed sentence answered."""
+    from radar.delivery.feedback import understand
+
+    cfg = active_config()
+    _mail_task(store, "t1", "Limpiar el chart antiguo")
+    llm = FakeLlm({"radar.intent": [{"intent": "answer", "proposal_index": 0, "option": "", "reason": "drops it", "say": "Vale, lo dejo estar."}]})
+    gate = LlmGate(FakeContext(cfg, llm=llm), store, cfg)
+    row = {"task_id": "t1", "payload": {"task_id": "t1", "proposal_ids": [], "text": "Sigue pendiente borrar el chart."}}
+    read = asyncio.run(understand(gate, "no, ignóralo", outbox_row=row, store=store, language="es"))
+    assert read["source"] == "model" and read["say"] == "Vale, lo dejo estar."
+    # Without a model the floor still answers.
+    assert asyncio.run(understand(None, "no, ignóralo", outbox_row=row, store=store, language="es"))["source"] == "floor"
