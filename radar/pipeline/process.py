@@ -445,6 +445,7 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
         store, config, signals=[] if existing_task is not None else kept, extract=extracted, plan=planned,
         now_dt=now_dt, preferences=preferences, existing_task=existing_task, owner_followup=owner_followup, recall=summary.get("recall"),
         owner_bundle=_owner_bundle(kept), owner_ordered=_ordered_now(store, kept),
+        owner_answered=any(s.get("kind") == "user_reply" for s in kept),
         trigger="job_result" if existing_task is not None and all(s.get("kind") in ("job_result", "cron_result") for s in kept) else "",
     )
     if existing_task is not None:
