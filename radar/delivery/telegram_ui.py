@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
@@ -15,7 +16,7 @@ from .brief import agent_brief
 from .feedback import trivial, understand
 from .dispatch import draft_document
 from .notice import CALLBACK_PREFIX, DRAFT_INLINE, MAX_LABEL, TASK_PREFIX, decision_buttons, edited_text, fit, proposal_buttons, task_buttons
-from .responses import OPEN_PROPOSAL, act_on_task, local_now, record_owner_words, resolve_reply, respond_to_proposal
+from .responses import OPEN_PROPOSAL, act_on_task, local_now, option_stands, record_owner_words, resolve_reply, respond_to_proposal
 from .snooze import deadline_of, later_button
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,57 @@ def remaining_keyboard(rt: Any, outbox_row: dict[str, Any] | None) -> list[list[
     return rows
 
 
+_NUMBERED = re.compile(r"^\s*\d\ufe0f?\u20e3\s*")  # the «1️⃣ » a reminder puts before the first label of each decision
+
+
+def button_label(query: Any, data: str, outbox_row: dict[str, Any] | None) -> str:
+    """The words on the button the owner pressed: from the message they pressed it on, or from what Radar sent."""
+    markup = getattr(getattr(query, "message", None), "reply_markup", None)
+    for row in getattr(markup, "inline_keyboard", None) or []:
+        for button in row:
+            if str(getattr(button, "callback_data", "") or "") == data:
+                return _NUMBERED.sub("", str(getattr(button, "text", "") or "")).strip()
+    for row in ((outbox_row or {}).get("payload") or {}).get("buttons") or []:
+        for button in row:
+            if isinstance(button, dict) and str(button.get("data") or "") == data:
+                return _NUMBERED.sub("", str(button.get("label") or "")).strip()
+    return ""
+
+
+def _pressed_words(rt: Any, query: Any, data: str, proposal_id: str, option: str) -> tuple[dict[str, Any], str] | None:
+    """The message and the label of a button whose answer the step no longer offers, or None when the button still
+    stands for one of its answers.
+
+    A notice keeps the buttons it was sent with, and a later plan may rewrite the answers of the step behind them. On
+    2026-12-11 «Reserve Taiwan» / «Reserve Texas» went out at 08:00; a plan rewrote the question's answers as «reserve a
+    bridge» / «not yet»; the owner pressed «Reserve Texas» at 09:38 and, the id being unknown, got the step's details
+    and «press the button to do it». What they pressed is what they said: it is read as their words."""
+    try:
+        proposal = rt.store.get_proposal(proposal_id)
+    except KeyError:
+        return None
+    if option_stands(proposal, option):
+        return None
+    message = getattr(query, "message", None)
+    row = rt.store.outbox_by_platform_message(str(getattr(message, "message_id", "") or "")) if message is not None else None
+    label = button_label(query, data, row)
+    if not row or not label:
+        return None
+    return row, label
+
+
+async def _button_as_words(rt: Any, row: dict[str, Any], label: str, actor: str) -> dict[str, Any]:
+    """The owner's press, taken as the sentence on the button and read like a written reply to that notice. Whatever
+    the reader makes of it, the task hears the sentence, so the next plan starts from what they chose."""
+    result, heard, _ = await settle_words(rt, row, label, actor, "telegram")
+    if not heard:
+        record_owner_words(rt.store, outbox_row=row, text=label, actor=actor, channel="telegram", now_dt=rt.clock(),
+                           language=rt.config.get("owner", {}).get("language", "es"))
+    if not result.get("text") or result.get("outcome") in ("unclear", "question", "later_spoken", "stale"):
+        result = {**result, "outcome": "noted", "text": t(rt.config.get("owner", {}).get("language", "es"), "reply_ack_own_answer")}
+    return result
+
+
 async def handle_callback(rt: Any, update: Any, context: Any = None) -> None:
     query = getattr(update, "callback_query", None)
     if query is None:
@@ -121,7 +173,12 @@ async def handle_callback(rt: Any, update: Any, context: Any = None) -> None:
     actor = f"telegram:{getattr(getattr(update, 'effective_user', None), 'id', '')}"
     now_dt = rt.clock()
     if prefix == CALLBACK_PREFIX:
-        result = respond_to_proposal(rt.store, rt.config, proposal_id=ident, option=option, actor=actor, now_dt=now_dt)
+        said = _pressed_words(rt, query, data, ident, option)
+        if said is not None:
+            row, label = said
+            result = await _button_as_words(rt, row, label, actor)
+        else:
+            result = respond_to_proposal(rt.store, rt.config, proposal_id=ident, option=option, actor=actor, now_dt=now_dt)
         if result.get("outcome") == "review":
             try:
                 await query.answer(str(result.get("text", ""))[:200])
@@ -129,7 +186,8 @@ async def handle_callback(rt: Any, update: Any, context: Any = None) -> None:
                 pass
             await send_detail(rt, result)  # the notice and its buttons stay as they are
             return
-        with_followup(result, _after_accept(rt, result, option))
+        if said is None:  # words read from a button already carry what follows their acceptance
+            with_followup(result, _after_accept(rt, result, option))
     elif prefix == TASK_PREFIX:
         result = act_on_task(rt.store, rt.config, task_id=ident, action=option, actor=actor, now_dt=now_dt)
     else:
@@ -233,6 +291,44 @@ def destination_platform(rt: Any) -> str:
     return str((rt.config.get("destination") or {}).get("platform") or "telegram").strip().lower()
 
 
+async def settle_words(rt: Any, row: dict[str, Any], text: str, actor: str, home: str) -> tuple[dict[str, Any], bool, bool]:
+    """Read what the owner said about a notice (typed, or the label of a button that no longer stands for an answer)
+    and act on it. Returns the result, whether the task already heard the words, and whether they are for the chat
+    agent rather than an answer Radar can settle."""
+    language = rt.config.get("owner", {}).get("language", "es")
+    # The model reads the reply, in any language, with the message and its decisions in front of it; the regex floor
+    # settles trivial replies and stands in when the model cannot.
+    intent = await understand(getattr(rt, "gate", None), text, outbox_row=row, store=rt.store, language=language)
+    if intent.get("intent") == "later" and intent.get("source") == "model":
+        # More than the bare «later» the floor settles: a day, an hour, a condition. The agent reads it and snoozes the
+        # task for the moment they named; the reader has no field for that and is not given one.
+        return {"outcome": "later_spoken"}, False, True
+    result = resolve_reply(rt.store, rt.config, outbox_row=row, intent=intent, actor=actor, now_dt=rt.clock(), note=text)
+    from .learn import learn_from_reply
+
+    # A lasting rule in the reply (the whole of it, or beside its answer) becomes a preference.
+    result = await learn_from_reply(rt, intent=intent, text=text, task_id=row.get("task_id") or (row.get("payload") or {}).get("task_id"),
+                                    actor=actor, now_dt=rt.clock(), result=result, outbox_row=row)
+    heard = False
+    if result.get("outcome") == "accepted":
+        with_followup(result, _after_accept(rt, result, "do"))
+    if result.get("outcome") in ("accepted", "declined", "acknowledged") and not trivial(text) and _task_open(rt.store, result, row):
+        # A yes or a no said in a sentence says more than the button it was matched to: the task hears the sentence.
+        # On 2026-11-12 «Fran should be there» settled a check as «yes, correct» and stayed in a note no plan reads,
+        # so the question it answered (is anyone home for the courier?) expired unanswered.
+        heard = record_owner_words(rt.store, outbox_row=row, text=text, actor=actor, channel=home, now_dt=rt.clock(), language=language) is not None
+    if result.get("outcome") in ("unclear", "noted"):
+        # Words no button stands for: the task hears them (the next plan starts from them). When they are unclear the
+        # chat agent still answers the owner (it can act on the task with radar_task); a plain yes or no to a message
+        # with nothing to decide («noted») is acknowledged here and goes no further than the task.
+        heard = record_owner_words(rt.store, outbox_row=row, text=text, actor=actor, channel=home, now_dt=rt.clock(), language=language) is not None
+        if result.get("outcome") == "unclear":
+            return result, heard, True
+    if result.get("outcome") in ("own_answer", "answered"):
+        heard = True  # the answer itself is the task's signal
+    return result, heard, result.get("outcome") == "question"  # a question is for the agent, not an answer
+
+
 async def handle_text_reply(rt: Any, event: Any) -> dict[str, Any] | None:
     """Free-text reply to a notice (``pre_gateway_dispatch``). Returns a skip directive when handled."""
     source = getattr(event, "source", None)
@@ -261,39 +357,10 @@ async def handle_text_reply(rt: Any, event: Any) -> dict[str, Any] | None:
             return None
     if not row or row.get("kind") not in {"notice", "digest", "detail"}:
         return None
-    # The model reads the reply, in any language, with the message and its decisions in front of it; the regex floor
-    # settles trivial replies and stands in when the model cannot.
-    intent = await understand(getattr(rt, "gate", None), text, outbox_row=row, store=rt.store, language=rt.config.get("owner", {}).get("language", "es"))
     actor = f"{home}:{getattr(source, 'user_id', '')}"
-    spoken_later = intent.get("intent") == "later" and intent.get("source") == "model"
-    if spoken_later:
-        # More than the bare «later» the floor settles: a day, an hour, a condition. The agent reads it and snoozes the
-        # task for the moment they named; the reader has no field for that and is not given one.
+    result, _, hand_over = await settle_words(rt, row, text, actor, home)
+    if hand_over:
         return to_agent(rt, row, text)
-    result = resolve_reply(rt.store, rt.config, outbox_row=row, intent=intent, actor=actor, now_dt=rt.clock(), note=text)
-    from .learn import learn_from_reply
-
-    # A lasting rule in the reply (the whole of it, or beside its answer) becomes a preference.
-    result = await learn_from_reply(rt, intent=intent, text=text, task_id=row.get("task_id") or (row.get("payload") or {}).get("task_id"),
-                                    actor=actor, now_dt=rt.clock(), result=result, outbox_row=row)
-    if result.get("outcome") == "accepted":
-        with_followup(result, _after_accept(rt, result, "do"))
-    if result.get("outcome") in ("accepted", "declined", "acknowledged") and not trivial(text) and _task_open(rt.store, result, row):
-        # A yes or a no said in a sentence says more than the button it was matched to: the task hears the sentence.
-        # On 2026-11-12 «Fran should be there» settled a check as «yes, correct» and stayed in a note no plan reads,
-        # so the question it answered (is anyone home for the courier?) expired unanswered.
-        record_owner_words(rt.store, outbox_row=row, text=text, actor=actor, channel=home, now_dt=rt.clock(),
-                           language=rt.config.get("owner", {}).get("language", "es"))
-    if result.get("outcome") in ("unclear", "noted"):
-        # Words no button stands for: the task hears them (the next plan starts from them). When they are unclear the
-        # chat agent still answers the owner (it can act on the task with radar_task); a plain yes or no to a message
-        # with nothing to decide («noted») is acknowledged here and goes no further than the task.
-        record_owner_words(rt.store, outbox_row=row, text=text, actor=actor, channel=home, now_dt=rt.clock(),
-                           language=rt.config.get("owner", {}).get("language", "es"))
-        if result.get("outcome") == "unclear":
-            return to_agent(rt, row, text)
-    if result.get("outcome") == "question":
-        return to_agent(rt, row, text)  # a question for the agent, not an answer
     ack = str(result.get("text") or "")
     if ack and rt.transports.available(home):
         try:

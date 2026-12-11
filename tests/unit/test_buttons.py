@@ -336,3 +336,79 @@ def test_a_reply_that_is_no_plain_answer_reaches_the_agent_with_the_notice_in_fr
     assert record_turn(store, cfg, {"session_id": "s9", "turn_id": "t", "platform": "telegram", "user_message": brief, "assistant_response": "Hecho.", "model": "m"}, NOW)
     [turn] = [s for s in store.list_signals() if s["kind"] == "session_turn"]
     assert OPEN not in (turn["title"] + turn["snippet"]) and words in turn["snippet"]
+
+
+def _press(store, cfg, *, message_id, data, label, gate=None):
+    """The owner presses a button of a sent notice: what the handler is given, and what it answered and edited."""
+    from radar.delivery.telegram_ui import authorize_update, handle_callback
+
+    answers, edits = [], []
+
+    async def answer(text=""):
+        answers.append(text)
+
+    class Transports:
+        def available(self, platform):
+            return True
+
+        async def edit(self, platform, destination, message, payload):
+            edits.append(payload)
+
+        async def send(self, platform, destination, payload):
+            return DeliveryReceipt(platform_message_id="m-detail")
+
+        def supports_quoted_replies(self, platform):
+            return True
+
+    button = SimpleNamespace(callback_data=data, text=label)
+    message = SimpleNamespace(message_id=message_id, chat_id="123", text="x", text_html="x", reply_markup=SimpleNamespace(inline_keyboard=[[button]]))
+    owner = (cfg.get("destination") or {}).get("owner_platform_id")
+    update = SimpleNamespace(callback_query=SimpleNamespace(data=data, message=message, answer=answer), effective_user=SimpleNamespace(id=owner),
+                             effective_chat=SimpleNamespace(id=(cfg.get("destination") or {}).get("address", {}).get("chat_id"), type="private"))
+    rt = SimpleNamespace(config=cfg, store=store, clock=lambda: NOW, transports=Transports(), gate=gate)
+    assert authorize_update(cfg, update) == (True, "")
+    asyncio.run(handle_callback(rt, update))
+    return answers, edits
+
+
+def test_a_button_whose_answer_a_later_plan_rewrote_is_read_by_the_words_on_it(store):
+    """2026-12-11: «Reserve Taiwan» / «Reserve Texas» went out; a plan rewrote the question's answers; the owner pressed
+    «Reserve Texas» and was shown the step's details and told to press the button."""
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="purchase", title="GPU alquilada", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title="¿Reservamos Taiwán o Texas como puente?", reason_text="", action_class="read", operation_id="ask",
+                               params={}, options=[{"id": "taiwan", "label": "Reservar Taiwán"}, {"id": "texas", "label": "Reservar Texas"}],
+                               urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="p1", now=now, batch_key="now")
+    transports = TransportRegistry()
+
+    async def send(destination, payload):
+        return DeliveryReceipt(platform_message_id="m1")
+
+    transports.register("telegram", send)
+    dispatch(store, cfg, NOW)
+    assert asyncio.run(Scheduler(store, cfg, worker_id="w", transports=transports, clock=lambda: NOW).tick())["delivered"] == 1
+    sent = store.outbox_by_platform_message("m1")
+    pressed = next(b for row in sent["payload"]["buttons"] for b in row if b["label"] == "Reservar Texas")
+    # A later plan rewrites the answers; the message on the owner's screen keeps the old buttons.
+    store.update_proposal("p1", now=now, options=[{"id": "reservar_puente", "label": "Reservar puente"}, {"id": "mantener_actual", "label": "No reservar aún"}])
+    answers, _ = _press(store, cfg, message_id="m1", data=pressed["data"], label=pressed["label"])
+    heard = [s for s in store.list_signals() if s["kind"] == "user_reply"]
+    assert heard and "Reservar Texas" in (heard[-1]["snippet"] + str(heard[-1]["meta"]))  # the task hears what they pressed
+    assert not [row for row in store.list_outbox(limit=10) if row["kind"] == "detail"]  # no «here are the details, press the button»
+    assert answers and answers[-1]
+    codes = [row["decision_code"] for row in store.list_audit(limit=20) if row["event_type"] == "owner_response"]
+    assert "review" not in codes
+
+
+def test_a_button_that_still_stands_for_an_answer_is_taken_as_that_answer(store):
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="purchase", title="GPU alquilada", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title="¿Reservamos Taiwán o Texas como puente?", reason_text="", action_class="read", operation_id="ask",
+                               params={}, options=[{"id": "taiwan", "label": "Reservar Taiwán"}, {"id": "texas", "label": "Reservar Texas"}],
+                               urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="p1", now=now, batch_key="now")
+    _press(store, cfg, message_id="m1", data="pa:p1:texas", label="Reservar Texas")
+    assert store.get_proposal("p1")["response"]["answer"] == "Reservar Texas" and store.get_proposal("p1")["status"] == "succeeded"

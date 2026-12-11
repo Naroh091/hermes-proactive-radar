@@ -56,6 +56,18 @@ def option_intent(proposal: dict[str, Any], option: str) -> str:
     return "review"
 
 
+OWN_OPTIONS = ACCEPT_OPTIONS | DECLINE_OPTIONS | LATER_OPTIONS | DONE_OPTIONS | {"review", "wrong"}  # ids Radar itself puts on buttons
+
+
+def option_stands(proposal: dict[str, Any], option: str) -> bool:
+    """Whether a pressed button still stands for something the step offers: one of its answers as they are now, or
+    one of the fixed buttons Radar adds (do, no, see it first, later). A button left over from before a plan rewrote
+    the step's answers does not; its words are then read as the owner's own (see ``telegram_ui``)."""
+    option = (option or "").strip().lower()
+    ids = {str(o["id"]).strip().lower() for o in proposal.get("options") or [] if isinstance(o, dict) and o.get("id")}
+    return option in ids or option in OWN_OPTIONS
+
+
 def review_detail(store: Any, config: dict[str, Any], proposal: dict[str, Any]) -> str:
     """Everything the owner may want to read before deciding: the full draft, or the step and the situation."""
     language = config.get("owner", {}).get("language", "es")
