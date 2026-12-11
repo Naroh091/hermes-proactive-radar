@@ -412,3 +412,58 @@ def test_the_result_of_an_approved_step_is_told_in_the_planners_prose_not_as_a_b
     assert notify_job_result(store, cfg, task_id="t10", signal=done, now_dt=NOW, message="Cancelado. El plan sigue activo hasta el 11 de diciembre.")
     texts = [r["payload"]["text"] for r in store.list_outbox(limit=10) if r.get("task_id") == "t10"]
     assert "Cancelado. El plan sigue activo hasta el 11 de diciembre." in texts
+
+
+def test_every_finished_jobs_session_is_archived_once_whatever_way_the_job_ended(store):
+    """2026-12-11: new jobs were archived at their end, but a job that timed out or was cancelled was not, and the 199
+    sessions left behind while the host call was broken (2026-11-23 to 2026-12-09) were still in the owner's lists."""
+    import asyncio
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from radar.jobs.runner import JobOutcome
+    from radar.jobs.service import (archive_sessions, enqueue_job_for_proposal, job_sessions_swept, job_sessions_to_sweep, record_job_outcome)
+    from radar.scheduler import Scheduler
+    from radar.transports import TransportRegistry
+    import radar.jobs.service as service
+    from conftest import active_config
+
+    cfg = active_config()
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="work_item", title="Tarea", summary="", entities={}, expectations=[], checklist=[], now=now)
+    ends = [("succeeded", "s-ok"), ("timed_out", "s-timeout"), ("failed", "s-failed"), ("succeeded", "")]
+    for index, (status, session) in enumerate(ends):
+        store.create_task_proposal(proposal_id=f"p{index}", task_id="t1", title=f"Paso {index}", reason_text="", action_class="read", operation_id="investigate",
+                                   params={}, options=[], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint=f"p{index}", now=now)
+        store.respond_proposal(f"p{index}", decision="accepted", response={"option": "do", "actor": "telegram:7", "channel": "telegram"}, now=now)
+        at = NOW + timedelta(minutes=20 * index)
+        assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal(f"p{index}"), option="do", now_dt=at)
+        job = store.claim_queued_jobs(at.isoformat().replace("+00:00", "Z"), (at + timedelta(minutes=10)).isoformat().replace("+00:00", "Z"), 2)[0]
+        if session:
+            store.bind_job_session(job["id"], session, now=now)  # learnt from the gateway while the job ran
+        record_job_outcome(store, cfg, job=job, outcome=JobOutcome(status, summary="x", error="" if status == "succeeded" else status), now_dt=at)
+    later = NOW + timedelta(hours=3)
+    due = job_sessions_to_sweep(store, cfg, later)
+    assert [ref for _, ref in due] == ["s-ok", "s-timeout", "s-failed"]  # every way a job ends; a job with no session has none
+    archived: list[str] = []
+    assert archive_sessions([ref for _, ref in due], archiver=lambda ref: archived.append(ref) or True) == 3
+    job_sessions_swept(store, due[-1][0], later)
+    assert job_sessions_to_sweep(store, cfg, later) == []  # each once: a session the owner brings back is left alone
+    assert job_sessions_to_sweep(store, {**cfg, "jobs": {**cfg.get("jobs", {}), "archive_sessions": False}}, later) == []
+    # The tick does it, and a host that cannot be reached leaves the sweep where it was.
+    store.update_source_cursor(service.JOBS_SOURCE_ID, {}, now)
+    scheduler = Scheduler(store, cfg, worker_id="w", transports=TransportRegistry(), clock=lambda: later, runtime=SimpleNamespace(paused=False, gate=None, job_tasks=set()))
+    calls: list[str] = []
+
+    def down(ref):
+        raise RuntimeError("store locked")
+
+    service_archiver = service.host_archive_session
+    try:
+        service.host_archive_session = down
+        assert asyncio.run(scheduler._sweep_job_sessions(later)) == 0 and len(job_sessions_to_sweep(store, cfg, later)) == 3
+        service.host_archive_session = lambda ref: calls.append(ref) or True
+        assert asyncio.run(scheduler._sweep_job_sessions(later)) == 3 and calls == ["s-ok", "s-timeout", "s-failed"]
+        assert asyncio.run(scheduler._sweep_job_sessions(later)) == 0
+    finally:
+        service.host_archive_session = service_archiver

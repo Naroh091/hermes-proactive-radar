@@ -385,6 +385,23 @@ class Scheduler:
             log.warning("radar job retry failed: %s", exc)
             return 0
 
+    async def _sweep_job_sessions(self, now_dt: datetime) -> int:
+        """Archive in the host the sessions of the jobs that ended since the last sweep (see ``job_sessions_to_sweep``)."""
+        from .jobs.service import archive_sessions, job_sessions_swept, job_sessions_to_sweep
+
+        try:
+            due = job_sessions_to_sweep(self.store, self.config, now_dt)
+            if not due:
+                return 0
+            done = await asyncio.wait_for(asyncio.to_thread(archive_sessions, [ref for _, ref in due]), timeout=60)
+            job_sessions_swept(self.store, due[-1][0], now_dt)
+            return done
+        except ImportError:
+            return 0  # no host here (tests, the CLI): nothing to archive in
+        except Exception as exc:
+            log.warning("radar job sessions not archived, the next tick tries again: %s: %s", type(exc).__name__, exc)
+            return 0
+
     async def _run_jobs(self, now_dt: datetime) -> dict[str, int]:
         from .jobs.service import release_orphans, settle_lost_job
 
@@ -407,6 +424,7 @@ class Scheduler:
             recovered += release_orphans(self.store, self.config, now_dt)
         except Exception as exc:
             log.warning("radar orphaned steps not released: %s", exc)
+        await self._sweep_job_sessions(now_dt)
         started = 0
         max_concurrent = int(jobs_cfg.get("max_concurrent", 2))
         free = max(0, max_concurrent - len(self.runtime.job_tasks))

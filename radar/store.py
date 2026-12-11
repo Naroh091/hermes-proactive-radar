@@ -2566,6 +2566,17 @@ class Store:
         ).fetchone()
         return self._decode(row)
 
+    def job_sessions_finished_after(self, after: str, limit: int = 200) -> list[tuple[str, str]]:
+        """``(finished_at, session_ref)`` of the jobs that ended after ``after`` and ran in a session, oldest first."""
+        rows = self.db.execute(
+            """SELECT finished_at, session_ref FROM jobs WHERE profile_key=? AND owner_id=?
+                 AND status NOT IN ('queued','running') AND finished_at IS NOT NULL AND finished_at>?
+                 AND session_ref IS NOT NULL AND session_ref!=''
+               ORDER BY finished_at, id LIMIT ?""",
+            (*self._scope_values, str(after or ""), max(1, min(int(limit), 1000))),
+        ).fetchall()
+        return [(row["finished_at"], row["session_ref"]) for row in rows]
+
     def list_jobs(self, statuses: tuple[str, ...] | None = None, limit: int = 50, task_id: str | None = None) -> list[dict[str, Any]]:
         clauses = ["profile_key=?", "owner_id=?"]
         params: list[Any] = list(self._scope_values)
