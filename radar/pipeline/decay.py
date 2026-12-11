@@ -16,6 +16,7 @@ from uuid import uuid4
 from ..delivery.cadence import parse_moment, stale
 from ..models import TASK_TERMINAL
 from ..trust import decision_like
+from .owed import unfulfilled_order
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ UNANSWERED_HOURS = 48
 NEWS_HOURS = 24
 PARK_DAYS = 7
 IDLE_HOURS = 24  # a task left with nothing open, running or scheduled for this long is in limbo
+WAKE_PER_RUN = 3  # tasks handed back to their review per tick: a backlog wakes over the hour, not in one burst
+OWED_EVERY_HOURS = 24  # how long the owner may go without a word about something they asked for that is not done
 
 
 def iso(value: datetime) -> str:
@@ -66,6 +69,8 @@ def idle(store: Any, now_dt: datetime) -> dict[str, int]:
         task_id = task["id"]
         seen = any(a.get("decision_code") == "idle_review" for a in store.list_audit(limit=30, subject_id=task_id))
         try:
+            if seen and unfulfilled_order(store, task) is not None:
+                continue  # owed to the owner: it stays awake and they keep hearing of it
             if seen:
                 if not store.park_task(task_id, until=iso(now_dt + timedelta(days=PARK_DAYS)), now=now, reason="idle"):
                     continue
@@ -83,6 +88,75 @@ def idle(store: Any, now_dt: datetime) -> dict[str, int]:
             actor_kind="scheduler", decision_code=code, metadata=metadata, now=now,
         )
     return {"reviewed": reviewed, "parked": parked}
+
+
+def wake(store: Any, config: dict[str, Any], now_dt: datetime) -> int:
+    """Hand back to its review every task whose sleep or review date is over and that no timer will look at.
+
+    A parked task was promised a week of quiet and then another look; nothing kept the promise. Parking cancelled the
+    task's review timer, the timer could never be set again, and the only code that read ``snoozed_until`` was the
+    simulator: a parked task slept until a new signal happened to arrive. On 2026-12-11, 35 tasks were asleep past
+    their date (a cancellation the owner had ordered, two data-erasure requests with legal deadlines) and 46 open
+    tasks had a review date in the past. What the owner is owed an action on wakes first, then the nearest deadline."""
+    now = iso(now_dt)
+    due = store.tasks_owed_a_review(now, limit=100)
+    if not due:
+        return 0
+    due.sort(key=lambda task: (0 if unfulfilled_order(store, task) else 1, str(task.get("due_at") or "~")))
+    woken = 0
+    for task in due[:WAKE_PER_RUN]:
+        task_id = task["id"]
+        try:
+            if task.get("status") == "snoozed":
+                store.set_task_status(task_id, "open", now=now, reason="woke")
+            store.update_task(task_id, now=now, bump_version=False, snoozed_until=None, next_review_at=now)
+            store.upsert_followup(
+                followup_id=f"task:{task_id}:review", goal_id="tasks", goal_title="Task reviews", reason="next_step",
+                subject_key=f"task:{task_id}", next_check_at=now, expires_at=iso(now_dt + timedelta(days=30)),
+                assumptions={"kind": "task_review", "task_id": task_id}, now=now, task_id=task_id,
+                timezone=config.get("owner", {}).get("timezone", "UTC"), rearm=True,
+            )
+        except (KeyError, ValueError, RuntimeError) as exc:
+            log.warning("task %s not woken: %s", task_id, exc)
+            continue
+        woken += 1
+        store.add_audit(
+            audit_id=str(uuid4()), event_type="pipeline", subject_type="task", subject_id=task_id, correlation_id=None,
+            actor_kind="scheduler", decision_code="woke", metadata={"was": task.get("status"), "since": task.get("snoozed_until") or task.get("next_review_at")}, now=now,
+        )
+    return woken
+
+
+def owed(store: Any, config: dict[str, Any], now_dt: datetime) -> int:
+    """The owner's rule: what they asked for and was not done is never left in silence. Every such task gets a word at
+    least once a day, whatever the plan said and whatever else was decided to spare them notices, until they close it,
+    silence it, say no, or it is done. A «remind me later» of theirs is respected until its moment."""
+    from ..delivery.dispatch import notify_unfulfilled
+
+    hours = float((config.get("notifications") or {}).get("unfulfilled_hours") or OWED_EVERY_HOURS)
+    told = 0
+    for task in store.tasks_with_ordered_steps():
+        waiting = parse_moment(task.get("snoozed_until"))
+        if task.get("status") == "snoozed" and str(task.get("closed_reason") or "") == "owner_snoozed" and waiting is not None and waiting > now_dt:
+            continue
+        if store.list_jobs(statuses=("queued", "running"), task_id=task["id"], limit=1):
+            continue  # it is being tried right now: its result will speak
+        debt = unfulfilled_order(store, task)
+        if debt is None:
+            continue
+        last = parse_moment(store.last_notice_at(task["id"]))
+        if last is not None and now_dt - last < timedelta(hours=hours):
+            continue
+        try:
+            if notify_unfulfilled(store, config, task=task, owed=debt, now_dt=now_dt):
+                told += 1
+                store.add_audit(
+                    audit_id=str(uuid4()), event_type="pipeline", subject_type="task", subject_id=task["id"], correlation_id=None,
+                    actor_kind="scheduler", decision_code="owed_reminder", metadata={"step": debt["title"][:120], "ordered_at": debt["ordered_at"]}, now=iso(now_dt),
+                )
+        except Exception as exc:
+            log.warning("owed reminder for %s not sent: %s", task["id"], exc)
+    return told
 
 
 def run(store: Any, config: dict[str, Any], now_dt: datetime) -> dict[str, int]:
@@ -106,6 +180,8 @@ def run(store: Any, config: dict[str, Any], now_dt: datetime) -> dict[str, int]:
         siblings += store.expire_proposals_by_id(behind, now=now, reason="unanswered")
         if task.get("status") in TASK_TERMINAL or task.get("muted") or _busy(store, task_id):
             continue
+        if unfulfilled_order(store, task) is not None:
+            continue  # what the owner asked for and is not done never goes to sleep (see ``owed``)
         try:
             if store.park_task(task_id, until=iso(now_dt + timedelta(days=PARK_DAYS)), now=now):
                 parked += 1
@@ -117,4 +193,5 @@ def run(store: Any, config: dict[str, Any], now_dt: datetime) -> dict[str, int]:
             log.debug("task %s not parked: %s", task_id, exc)
     limbo = idle(store, now_dt)
     return {"unanswered": len(result["unanswered"]) + siblings, "stale_news": len(result["stale_news"]) + outdated, "parked": parked,
-            "idle_reviewed": limbo["reviewed"], "idle_parked": limbo["parked"]}
+            "idle_reviewed": limbo["reviewed"], "idle_parked": limbo["parked"],
+            "woken": wake(store, config, now_dt), "owed": owed(store, config, now_dt)}

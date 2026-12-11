@@ -990,7 +990,7 @@ def apply(
                 followup_id=f"task:{task_id}:review", goal_id="tasks", goal_title="Task reviews", reason="next_step",
                 subject_key=f"task:{task_id}", next_check_at=iso(review_at), expires_at=iso(review_at + timedelta(days=30)),
                 assumptions={"kind": "task_review", "task_id": task_id}, now=now, task_id=task_id,
-                timezone=config.get("owner", {}).get("timezone", "UTC"),
+                timezone=config.get("owner", {}).get("timezone", "UTC"), rearm=True,
             )
     else:
         suppressed = updated = restored = withdrawn = asks_dropped = drafts_dropped = closed_subject = 0

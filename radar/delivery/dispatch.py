@@ -534,6 +534,31 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
     return bool(created.get("created"))
 
 
+def notify_unfulfilled(store: Any, config: dict[str, Any], *, task: dict[str, Any], owed: dict[str, Any], now_dt: datetime) -> bool:
+    """Tell the owner, again, that something they asked for is still not done (``radar.pipeline.owed``). It carries
+    the decisions of the task that are open, so the way forward is a button away, and the task's own buttons, so they
+    can close or silence it: only they end these reminders. Outside the daily cap; quiet hours still hold."""
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return False
+    language = config.get("owner", {}).get("language", "es")
+    day = str(owed.get("ordered_at") or owed.get("failed_at") or "")[:10]
+    lines = [t(language, "order_still_undone", day=day, title=owed.get("title") or task.get("title") or "")]
+    if owed.get("reason"):
+        lines.append(t(language, "order_still_undone_why", reason=owed["reason"]))
+    open_steps = [p for p in store.list_proposals(statuses=("pending", "sent"), task_id=task["id"], limit=6)
+                  if p.get("batch_key") != "auto" and decision_like(p)][:2]
+    if not open_steps:
+        lines.append(t(language, "order_still_undone_next"))
+    payload = build_interrupt(task, open_steps, " ".join(lines), language=language, now_dt=now_dt, config=config)
+    payload["exempt"] = True
+    payload["unfulfilled_order"] = owed.get("proposal_id")
+    created = store.enqueue_notification(
+        outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=f"owed:{task['id']}:{iso(now_dt)[:13]}", payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
+    )
+    return bool(created.get("created"))
+
+
 RESEND_EVERY_MINUTES = 30
 
 

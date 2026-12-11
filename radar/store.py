@@ -473,8 +473,12 @@ class Store:
         task_id: str | None = None,
         status: str = "ready",
         timezone: str = "UTC",
+        rearm: bool = False,
     ) -> dict[str, Any]:
-        """Create or re-arm a scheduler timer (task reviews, routines). Terminal rows stay closed."""
+        """Create or re-arm a scheduler timer (task reviews, routines). Terminal rows stay closed, unless ``rearm``:
+        a task has one review timer for life (``task:<id>:review``), and once it had been cancelled (the task was
+        parked) or completed (a review set no next date) no later plan could set it again. On 2026-12-11, 54 open
+        tasks had a review date and no timer that would ever fire."""
         assumptions = self._object(assumptions, "assumptions")
         self.ensure_goal(goal_id, goal_title, now)
         with self.transaction() as db:
@@ -488,11 +492,11 @@ class Store:
                   updated_at=excluded.updated_at, revision=followups.revision+1,
                   next_check_at=excluded.next_check_at, expires_at=excluded.expires_at,
                   assumptions_json=excluded.assumptions_json, task_id=excluded.task_id,
-                  status=CASE WHEN followups.status IN ('completed','cancelled','expired') THEN followups.status
+                  status=CASE WHEN followups.status IN ('completed','cancelled','expired') AND NOT ? THEN followups.status
                               WHEN followups.status='checking' THEN 'checking'
                               ELSE excluded.status END""",
                 (followup_id, *self._scope_values, now, now, goal_id, reason, status, subject_key,
-                 next_check_at, expires_at, timezone, canonical_json(assumptions), task_id),
+                 next_check_at, expires_at, timezone, canonical_json(assumptions), task_id, bool(rearm)),
             )
         return {"id": followup_id}
 
@@ -2384,6 +2388,35 @@ class Store:
                       OR (status='snoozed' AND snoozed_until IS NOT NULL AND snoozed_until<=?))
                ORDER BY COALESCE(next_review_at, snoozed_until), id LIMIT ?""",
             (*self._scope_values, now, now, max(1, min(int(limit), 100))),
+        ).fetchall()
+        return [self._decode(row) or {} for row in rows]
+
+    def tasks_owed_a_review(self, now: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Open, unmuted tasks whose review date or whose sleep is over and that no timer will look at: the timer
+        was cancelled when the task was parked, completed by a review that set no date, or never made. Oldest first."""
+        rows = self.db.execute(
+            """SELECT * FROM tasks t WHERE t.profile_key=? AND t.owner_id=? AND t.muted=0
+                 AND t.status NOT IN ('done','abandoned','expired')
+                 AND ((t.next_review_at IS NOT NULL AND t.next_review_at<=?)
+                      OR (t.status='snoozed' AND t.snoozed_until IS NOT NULL AND t.snoozed_until<=?))
+                 AND NOT EXISTS (SELECT 1 FROM followups f WHERE f.profile_key=t.profile_key AND f.owner_id=t.owner_id
+                                 AND f.id='task:'||t.id||':review' AND f.status IN ('ready','checking'))
+               ORDER BY COALESCE(t.next_review_at, t.snoozed_until), t.id LIMIT ?""",
+            (*self._scope_values, now, now, max(1, min(int(limit), 500))),
+        ).fetchall()
+        return [self._decode(row) or {} for row in rows]
+
+    def tasks_with_ordered_steps(self, limit: int = 300) -> list[dict[str, Any]]:
+        """Open, unmuted tasks where a step somebody answered has run: the only ones that can owe the owner an action
+        (see ``radar.pipeline.owed``)."""
+        rows = self.db.execute(
+            """SELECT * FROM tasks t WHERE t.profile_key=? AND t.owner_id=? AND t.muted=0
+                 AND t.status NOT IN ('done','abandoned','expired')
+                 AND EXISTS (SELECT 1 FROM jobs j JOIN proposals p ON p.id=j.proposal_id AND p.profile_key=j.profile_key AND p.owner_id=j.owner_id
+                             WHERE j.profile_key=t.profile_key AND j.owner_id=t.owner_id AND j.task_id=t.id
+                               AND j.status NOT IN ('queued','running') AND p.responded_at IS NOT NULL)
+               ORDER BY t.updated_at, t.id LIMIT ?""",
+            (*self._scope_values, max(1, min(int(limit), 1000))),
         ).fetchall()
         return [self._decode(row) or {} for row in rows]
 
