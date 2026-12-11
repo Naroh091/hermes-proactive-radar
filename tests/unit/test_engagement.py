@@ -7,6 +7,8 @@ existed and said «Esa propuesta ya no está activa»; the words were lost, and 
 from __future__ import annotations
 
 import asyncio
+
+import pytest
 import json
 from types import SimpleNamespace
 
@@ -267,3 +269,21 @@ def test_a_short_reply_is_read_by_the_model_too(store):
     assert read["source"] == "model" and read["say"] == "Vale, lo dejo estar."
     # Without a model the floor still answers.
     assert asyncio.run(understand(None, "no, ignóralo", outbox_row=row, store=store, language="es"))["source"] == "floor"
+
+
+@pytest.mark.parametrize("transport_there, code", [(True, "ack_sent"), (False, "ack_no_transport")])
+def test_every_acknowledgement_of_a_written_reply_leaves_a_trace(store, transport_there, code):
+    """2026-12-11: the owner got no acknowledgement and nothing recorded whether one had been sent."""
+    from radar.delivery.telegram_ui import handle_text_reply
+
+    cfg = active_config()
+    _mail_task(store, "t1", "Dossier pendiente de las bases")
+    store.create_task_proposal(proposal_id="q1", task_id="t1", title="¿Envías las bases?", reason_text="", action_class="read", operation_id="ask", params={},
+                               options=[{"id": "si", "label": "Sí"}, {"id": "no", "label": "No"}], urgency="normal", expires_at="2026-10-22T10:00:00Z",
+                               fingerprint="q1", now="2026-10-19T10:00:00Z", batch_key="now")
+    transports = _sent_reminder(store, cfg)
+    rt = _rt(store, cfg, transports, answers=[{"intent": "answer", "proposal_index": 0, "option": "", "reason": "drops it", "say": "Vale, lo dejo."}])
+    if not transport_there:  # a transport that is not there is said, not swallowed
+        rt.transports = SimpleNamespace(available=lambda platform: False, supports_quoted_replies=lambda platform: True)
+    assert asyncio.run(handle_text_reply(rt, _event("ignóralo, ya no hace falta")))["action"] == "skip"
+    assert code in [row["decision_code"] for row in store.list_audit(limit=30) if row["event_type"] == "owner_response"]

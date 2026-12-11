@@ -540,6 +540,30 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
     return bool(created.get("created"))
 
 
+def notify_answer_outcome(store: Any, config: dict[str, Any], *, task: dict[str, Any], signal: dict[str, Any], message: str, now_dt: datetime) -> bool:
+    """Tell the owner what was done with what they said, once the plan made from their words is applied and leaves
+    nothing else to put in front of them. On 2026-12-11 «ignore it», «I'll probably leave the project» and «ignore
+    everything about that project» each closed a task a minute later without a word: they asked what was supposed to
+    happen next. The plan's own sentence when it wrote one; otherwise what became of the task. Outside the daily cap."""
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return False
+    language = config.get("owner", {}).get("language", "es")
+    prose = " ".join(str(message or "").split())
+    if not prose:
+        closed = task.get("status") in TASK_TERMINAL
+        prose = t(language, "answer_outcome_closed" if closed else "answer_outcome_kept", title=task.get("title") or "")
+    payload = build_interrupt(task, [], prose, language=language, now_dt=now_dt, config=config)
+    if task.get("status") in TASK_TERMINAL:
+        payload["buttons"] = []  # nothing left to press on a task that is closed
+    payload["exempt"] = True
+    payload["answer_outcome"] = signal.get("id")
+    created = store.enqueue_notification(
+        outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=f"answered:{signal.get('id')}", payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
+    )
+    return bool(created.get("created"))
+
+
 def failure_key(job_id: Any) -> str:
     return f"jobfailed:{job_id}"
 
