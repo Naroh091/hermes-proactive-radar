@@ -369,6 +369,40 @@ def archive_job_session(session_ref: str | None, *, archiver: Callable[[str], bo
         return False
 
 
+SESSIONS_SWEPT = "sessions_archived_through"
+
+
+def job_sessions_to_sweep(store: Any, config: dict[str, Any], now_dt: datetime, *, limit: int = 200) -> list[tuple[str, str]]:
+    """The sessions of jobs that ended since the last sweep, each handed over once: the ones the archive at the job's
+    end never reached. It is only attempted when the runner's outcome names the session, so a job that timed out or was
+    cancelled kept its session in the owner's lists; and from 2026-11-23 to 2026-12-09 nothing was archived at all (199
+    such sessions were still listed on 2026-12-11). The first sweep starts from the beginning."""
+    if not (config.get("jobs") or {}).get("archive_sessions", True):
+        return []
+    try:
+        ensure_jobs_source(store, iso(now_dt), int((config.get("retention") or {}).get("observations_days", 30)))
+        cursor = store.get_source(JOBS_SOURCE_ID).get("cursor") or {}
+    except Exception:
+        return []
+    return store.job_sessions_finished_after(str(cursor.get(SESSIONS_SWEPT) or ""), limit)
+
+
+def archive_sessions(refs: list[str], *, archiver: Callable[[str], bool] | None = None) -> int:
+    """Archive each session through the host; safe off the event loop (it touches the host's store, never Radar's).
+    Raises what the host raises on the first one that cannot be reached, so the sweep stops there and tries again."""
+    done = 0
+    for ref in refs:
+        if (archiver or host_archive_session)(ref):
+            done += 1
+    return done
+
+
+def job_sessions_swept(store: Any, through: str, now_dt: datetime) -> None:
+    cursor = dict(store.get_source(JOBS_SOURCE_ID).get("cursor") or {})
+    cursor[SESSIONS_SWEPT] = through
+    store.update_source_cursor(JOBS_SOURCE_ID, cursor, iso(now_dt))
+
+
 def may_have_acted(store: Any, job: dict[str, Any]) -> bool:
     """A job whose effect on the world cannot be ruled out, so running it again could do it twice: a native job past
     the point of spending its consent, or any delegated step of the external class that started."""
