@@ -422,6 +422,43 @@ def test_what_the_owner_told_radar_to_do_is_confirmed_when_it_is_done_whatever_t
     assert notice["payload"]["text"] == "Recibo registrado como factura FP2026A10." and notice["payload"]["exempt"] is True
 
 
+def test_the_approval_the_owners_words_lead_to_is_asked_for_at_once_on_a_task_that_already_exists(store):
+    """2026-12-11: an approved reservation fell through, Radar wrote «I found another machine and will reserve it», the
+    owner answered «Ok». The plan kept the reservation waiting for their approval and filed itself silent; nobody
+    asked, and nothing was reserved."""
+    from conftest import verify_destination
+
+    from radar.delivery.dispatch import dispatch
+    from radar.delivery.responses import record_owner_words
+
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="purchase", title="GPU alquilada", summary="", entities={}, expectations=[], checklist=[], now=now)
+    reserve = {"title": "Reservar la máquina puente", "rationale": "", "action_class": "external", "operation": "booking.reserve", "when": "", "urgency": "normal",
+               "options": [{"id": "reservar", "label": "Reservar"}, {"id": "no", "label": "No reservar"}]}
+    silent = {"disposition": "silent", "reason": "x", "urgency": "today", "importance": "high"}
+    # The step is already there, waiting unseen, as an earlier plan left it.
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title=reserve["title"], reason_text="", action_class="external", operation_id="booking.reserve",
+                               params={}, options=reserve["options"], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="p1", now=now, batch_key="silent")
+    assert dispatch(store, cfg, NOW)["notices"] == 0
+    # The owner answers in words the message that told them how the first try ended.
+    notice = {"id": "o1", "task_id": "t1", "payload": {"task_id": "t1", "proposal_ids": [], "text": "Encontré otra y voy a reservarla."}}
+    assert record_owner_words(store, outbox_row=notice, text="Ok", actor="telegram:7", channel="telegram", now_dt=NOW)
+    plan = plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "answer"}, proposals=[reserve], notify=silent, message="Vale, la reservo.")
+    rt = _runtime(store, cfg, FakeLlm({"radar.plan": [plan]}))
+    later = NOW + timedelta(minutes=5)
+    outcome = asyncio.run(process_bundle(rt, store.claim_signal_bundles(_iso(later), _iso(later + timedelta(minutes=10)), 5)[0], later))
+    assert outcome["disposition"] == "notify_now"
+    assert [p["batch_key"] for p in store.list_proposals(statuses=("pending",), task_id="t1")] == ["now"]
+    assert dispatch(store, cfg, later)["notices"] == 1  # the approval is in front of them, with its button
+    # And the planner is told not to write «I will reserve it» about a step that waits for them, nor to stretch an
+    # approval to a substitute.
+    said = " ".join(reason.PLAN_PROMPT.split())
+    assert "never says a step is being done or will be done when that step waits for the owner's approval" in said
+    assert "the substitute is a new decision of theirs" in said
+
+
 def test_a_step_radar_chose_by_itself_still_follows_the_plan(store):
     from radar.jobs.runner import JobOutcome
     from radar.jobs.service import enqueue_job_for_proposal, record_job_outcome
