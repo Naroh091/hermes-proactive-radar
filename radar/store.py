@@ -1244,6 +1244,14 @@ class Store:
             (*self._scope_values, since),
         ).fetchone()[0]
 
+    def outbox_by_key(self, notification_key: str) -> dict[str, Any] | None:
+        """The message queued under this key, whatever became of it; None when there never was one."""
+        row = self.db.execute(
+            "SELECT * FROM outbox WHERE profile_key=? AND owner_id=? AND notification_key=? LIMIT 1",
+            (*self._scope_values, str(notification_key)),
+        ).fetchone()
+        return self._decode(row)
+
     def outbox_by_platform_message(self, platform_message_id: str) -> dict[str, Any] | None:
         row = self.db.execute(
             """SELECT * FROM outbox WHERE profile_key=? AND owner_id=? AND platform_message_id=?

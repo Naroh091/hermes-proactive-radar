@@ -30,7 +30,8 @@ def job_fell_short(job: dict[str, Any]) -> bool:
     return str(job.get("action_class") or "") == "external" and not result.get("effects")
 
 
-def _ordered(proposal: dict[str, Any]) -> bool:
+def ordered_step(proposal: dict[str, Any]) -> bool:
+    """A step the owner ordered: approved with a button, or started by Radar from their answer."""
     if proposal.get("operation_id") in NOT_ORDERS or not proposal.get("responded_at"):
         return False
     response = proposal.get("response") if isinstance(proposal.get("response"), dict) else {}
@@ -49,7 +50,7 @@ def unfulfilled_order(store: Any, task: dict[str, Any]) -> dict[str, Any] | None
     last: dict[str, Any] | None = None
     for job in store.list_jobs(task_id=task_id, limit=60):
         proposal = proposals.get(str(job.get("proposal_id") or ""))
-        if proposal is None or not _ordered(proposal) or str(job.get("status") or "") in ("queued", "running"):
+        if proposal is None or not ordered_step(proposal) or str(job.get("status") or "") in ("queued", "running"):
             continue
         if last is None or str(job.get("finished_at") or job.get("created_at") or "") > str(last["job"].get("finished_at") or last["job"].get("created_at") or ""):
             last = {"job": job, "proposal": proposal}

@@ -127,3 +127,40 @@ def test_a_backlog_wakes_a_few_at_a_time_and_what_is_owed_goes_first(store):
     assert decay.wake(store, cfg, at) == decay.WAKE_PER_RUN
     assert store.get_task("t1")["status"] == "open"
     assert len([1 for index in range(5) if store.get_task(f"x{index}")["status"] == "snoozed"]) == 5 - (decay.WAKE_PER_RUN - 1)
+
+
+def test_a_failed_step_the_owner_ordered_is_told_the_moment_it_fails_before_any_plan(store):
+    """The owner's rule, 2026-12-11: «when a step fails you must tell me at once, when the failure happens»."""
+    from radar.delivery.dispatch import failure_key, notify_job_result
+
+    cfg = active_config()
+    verify_destination(store)
+    _ordered_step_that_failed(store, cfg)  # no bundle processed, no model called: only the job's end was recorded
+    job = store.list_jobs(task_id="t1")[0]
+    told = store.outbox_by_key(failure_key(job["id"]))
+    assert told and told["status"] == "pending" and told["kind"] == "notice"
+    text = told["payload"]["text"]
+    assert "No he podido hacer «Cancelar la suscripción»" in text and "No pude entrar en la cuenta." in text
+    assert told["payload"]["urgent"] is True and told["payload"]["exempt"] is True
+    # The plan made from the result adds what comes next and does not say the failure again; with nothing to add it says nothing.
+    signal = next(s for s in store.list_signals() if s["kind"] == "job_result")
+    assert notify_job_result(store, cfg, task_id="t1", signal=signal, now_dt=NOW) is False
+    assert notify_job_result(store, cfg, task_id="t1", signal=signal, now_dt=NOW, message="Puedo entrar con un código a tu correo si me lo apruebas.") is True
+    [latest] = [row for row in store.list_outbox(limit=10) if row["id"] != told["id"]]
+    assert latest["payload"]["text"] == "Puedo entrar con un código a tu correo si me lo apruebas."
+
+
+def test_a_step_radar_chose_alone_that_fails_is_not_an_alarm(store):
+    from radar.delivery.dispatch import failure_key
+
+    cfg = active_config()
+    verify_destination(store)
+    now = _iso(NOW)
+    store.create_task(task_id="t2", kind="purchase", title="Otra", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="q1", task_id="t2", title="Mirar el recibo", reason_text="", action_class="read", operation_id="investigate",
+                               params={}, options=[], urgency="normal", expires_at=_iso(NOW + timedelta(days=3)), fingerprint="q1", now=now)
+    store.respond_proposal("q1", decision="accepted", response={"auto": True, "trust": "autonomous"}, now=now)
+    assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal("q1"), option="do", now_dt=NOW)
+    job = store.claim_queued_jobs(now, _iso(NOW + timedelta(minutes=10)), 5)[0]
+    record_job_outcome(store, cfg, job=job, outcome=JobOutcome("failed", error="out of turns"), now_dt=NOW)
+    assert store.outbox_by_key(failure_key(job["id"])) is None and not store.list_outbox(limit=5)
