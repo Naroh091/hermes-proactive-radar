@@ -9,8 +9,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+from uuid import uuid4
 
 from .models import TASK_TERMINAL, PlanIdentity, canonical_json, validate_transition
+from .preferences import DuplicatePreferenceError, validate_preference
 from .reversibility import effective_class
 
 
@@ -2641,9 +2643,35 @@ class Store:
             )
         return cursor.rowcount == 1
 
-    def save_preference(self, data: dict[str, Any], *, expected_version: int, now: str, feedback_ref: str | None = None) -> int:
-        from .preferences import validate_preference
+    def _matching_preferences(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+        key = (data["dimension"], data["effect"], data["scope"])
+        return [p for p in self.list_preferences() if (p["dimension"], p["effect"], p["scope"]) == key]
 
+    def upsert_preference(self, data: dict[str, Any], *, now: str, feedback_ref: str | None = None,
+                          create_only: bool = False) -> dict[str, Any]:
+        """Resolve the current rule by its fields and append a version under the same write lock."""
+        status_order = {"active": 0, "candidate": 1, "disabled": 2}
+        with self.transaction() as db:
+            current = min(self._matching_preferences(data), key=lambda p: status_order[p["status"]], default=None)
+            if current:
+                if create_only and (current["status"] == "active" or data["origin"] == "inferred"):
+                    raise DuplicatePreferenceError("a rule already exists for this activity, behavior and scope")
+                data = {"title": current.get("title", ""), **data, "id": current["id"]}
+            elif self.preference_history(data["id"]):
+                # The preferred ID is reserved by a rule whose editable fields have moved.
+                data = {**data, "id": f"pref-{uuid4().hex}"}
+            version = self._write_preference(db, data, expected_version=current["version"] if current else 0,
+                                             now=now, feedback_ref=feedback_ref)
+        return {**data, "title": data.get("title", ""), "version": version}
+
+    def save_preference(self, data: dict[str, Any], *, expected_version: int, now: str, feedback_ref: str | None = None,
+                        reject_duplicate: bool = False) -> int:
+        with self.transaction() as db:
+            return self._write_preference(db, data, expected_version=expected_version, now=now,
+                                          feedback_ref=feedback_ref, reject_duplicate=reject_duplicate)
+
+    def _write_preference(self, db: sqlite3.Connection, data: dict[str, Any], *, expected_version: int, now: str,
+                          feedback_ref: str | None, reject_duplicate: bool = False) -> int:
         validate_preference(data)
         if type(expected_version) is not int or expected_version < 0:
             raise ValueError("expected_version must be a non-negative integer")
@@ -2651,23 +2679,24 @@ class Store:
             # An inferred silence hides things, so it is only ever a candidate; an inferred «prefer» only makes
             # something the owner already engaged with louder, and applies on its own (they can /radar forget it).
             raise ValueError("inferred preference requires explicit acceptance")
-        with self.transaction() as db:
-            current = db.execute(
-                "SELECT COALESCE(MAX(version), 0) FROM preferences WHERE profile_key=? AND owner_id=? AND id=?",
-                (*self._scope_values, data["id"]),
-            ).fetchone()[0]
-            if current != expected_version:
-                raise ValueError("stale preference version")
-            version = current + 1
-            db.execute(
-                """INSERT INTO preferences
-                (id, profile_key, owner_id, created_at, updated_at, revision, version, dimension, scope_json,
-                 effect, exceptions_json, instruction, origin, status, feedback_ref)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (data["id"], *self._scope_values, now, now, version, data["dimension"],
-                 canonical_json(data["scope"]), data["effect"], canonical_json(data["exceptions"]),
-                 data["instruction"], data["origin"], data["status"], feedback_ref),
-            )
+        current = db.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM preferences WHERE profile_key=? AND owner_id=? AND id=?",
+            (*self._scope_values, data["id"]),
+        ).fetchone()[0]
+        if current != expected_version:
+            raise ValueError("stale preference version")
+        if reject_duplicate and any(p["id"] != data["id"] and p["status"] != "disabled" for p in self._matching_preferences(data)):
+            raise DuplicatePreferenceError("a rule already exists for this activity, behavior and scope")
+        version = current + 1
+        db.execute(
+            """INSERT INTO preferences
+            (id, profile_key, owner_id, created_at, updated_at, revision, version, dimension, scope_json,
+             effect, exceptions_json, instruction, origin, status, feedback_ref, title)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (data["id"], *self._scope_values, now, now, version, data["dimension"],
+             canonical_json(data["scope"]), data["effect"], canonical_json(data["exceptions"]),
+             data["instruction"], data["origin"], data["status"], feedback_ref, data.get("title", "")),
+        )
         return version
 
     def list_preferences(self, active_only: bool = False) -> list[dict[str, Any]]:
