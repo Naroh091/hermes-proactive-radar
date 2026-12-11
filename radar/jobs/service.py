@@ -463,6 +463,10 @@ def _settle(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: 
         )
         return False
     result = outcome.result or {}
+    if result.get("approval_pending"):
+        from .mail_review import publish_pending_review
+
+        return publish_pending_review(store, config, job, result, now_dt)
     # A run that ended cleanly is not a step done: the child may say what stopped it (a login wall, a tool it was
     # refused, no turns left), or an external step may report nothing changed. On 2026-11-19 «back up and update the
     # plugins» did neither and was filed as succeeded: the owner was never told it had not happened.

@@ -478,6 +478,19 @@ def report_document(store: Any, task: dict[str, Any], *, language: str, now_dt: 
     return {"path": str(path), "filename": "informe.html" if str(language).startswith("es") else "report.html", "caption": t(language, "report_file")}
 
 
+def notify_mail_review(store: Any, config: dict[str, Any], *, task: dict[str, Any], key: str, now_dt: datetime,
+                       message: str, expires_at: str = "") -> bool:
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return False
+    language = config.get("owner", {}).get("language", "es")
+    payload = build_notice(task, [], language=language, message=message, now_dt=now_dt, config=config)
+    payload.update(urgent=True, exempt=True, review_expires_at=expires_at)
+    return bool(store.enqueue_notification(
+        outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=key, payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
+    ).get("created"))
+
+
 def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signal: dict[str, Any], now_dt: datetime,
                       message: str = "") -> bool:
     """Tell the owner how a step they approved ended, even when there is nothing left to decide.

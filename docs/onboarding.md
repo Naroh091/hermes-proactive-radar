@@ -170,6 +170,17 @@ Answer any notice with what you want changed and Radar stores it as a scoped pre
 - In the chat, the agent can store them with `radar_preference` (explicit effect and scope).
 - They apply from the next signal on: triage drops what is silenced before calling the model and attention decides immediate notice or summary.
 
+### Optional browser-reviewed replies
+
+For a generic Gmail MCP source with a broker that stages replies for browser approval, add these entries to its `mapping`. Use the broker's exact HTTPS review URL prefix.
+
+```yaml
+reply: {tool: gmail_reply, args: {account: "123", message_id: "{message_id}", body: "{body}"}, parser: json, review_url_prefix: "https://hermes-approvals.example/connections/google?review="}
+reply_status: {tool: google_action_status, args: {action_id: "{action_id}"}, parser: json}
+```
+
+The owner's first approval asks the broker for a link. The browser approval confirms the exact recipient and text. If the broker confirms the link expired without a send, Radar offers a fresh decision for the same reply. If the broker cannot verify the outcome, Radar asks the owner to check Gmail Sent before requesting another link. An existing Apollo `gmail_reply` mapping uses `google_action_status` by default.
+
 ## 4. Patterns and panel
 
 One hour after starting, and then every 24 h, Radar looks for patterns in the signals (mail, GitHub, chat turns, job results). When it finds one worth automating you get an "Automate" proposal in the summary (it never runs on its own); accepting it creates a host cron that delivers in your chat and whose outputs come back to the radar; dismissing it silences it. `/radar patterns` shows what was detected.
