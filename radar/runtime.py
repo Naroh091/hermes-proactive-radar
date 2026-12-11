@@ -333,6 +333,15 @@ class Runtime:
             record_job_outcome(self.store, self.config, job=job, outcome=outcome, now_dt=self.clock())
         except Exception as exc:
             log.warning("job %s outcome not recorded: %s", job["id"], exc)
+        try:
+            # A step the owner ordered that failed is in their chat now, not at the next tick.
+            from .delivery.dispatch import failure_key
+
+            told = self.store.outbox_by_key(failure_key(job["id"]))
+            if told and told.get("status") == "pending" and getattr(self, "scheduler", None) is not None:
+                await self.scheduler.deliver_now(str(told["id"]))
+        except Exception as exc:
+            log.warning("failure of job %s not delivered at once, the next tick sends it: %s", job["id"], exc)
         if outcome.session_ref and outcome.status != "cancelled" and (self.config.get("jobs") or {}).get("archive_sessions", True):
             # The job's chat session is Radar's working: archived in the host's store so it leaves the owner's session
             # lists (a cancelled job's step runs again and may reuse nothing, but its session is not finished business).

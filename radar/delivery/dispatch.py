@@ -510,7 +510,13 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
     if anomaly:
         findings.append(f"⚠ {anomaly}")
     prose = " ".join(str(message or "").split())
-    if prose:
+    told_at_once = not done and bool(meta.get("job_id")) and store.outbox_by_key(failure_key(meta["job_id"])) is not None
+    if told_at_once and not prose:
+        return False  # the failure was told when it happened and the plan has nothing to add
+    if told_at_once:
+        # The owner already knows it failed: this is the plan's word on what comes next, without saying it again.
+        payload = build_interrupt(task, [], prose, language=language, now_dt=now_dt, config=config)
+    elif prose:
         # What the owner approved and did not happen is said first, by the code and by its name: the planner's prose
         # may go straight to what comes next (2026-11-19: «the alert was verified, sending it by hand is pending»
         # after «back up and update» had done nothing).
@@ -530,6 +536,66 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
         outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
         notification_key=f"jobresult:{meta.get('job_id') or signal.get('id')}", payload=payload, now=iso(now_dt),
         task_id=task["id"], kind="notice",
+    )
+    return bool(created.get("created"))
+
+
+def failure_key(job_id: Any) -> str:
+    return f"jobfailed:{job_id}"
+
+
+def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime) -> str | None:
+    """A step the owner ordered did not do its work: they are told the moment it ends, before any plan is made of it.
+
+    The owner's rule (2026-12-11): «when a step fails you must tell me at once, when the failure happens». Until then
+    the word came with the plan made from the result, minutes later, and not at all while the model was unavailable or
+    its budget spent. This one needs no model: the step by its name and what the step itself said stopped it. What to
+    do about it follows in the plan's own message. Returns the queued message's id, or None when nothing was queued."""
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return None
+    try:
+        task = store.get_task(job["task_id"])
+        proposal = store.get_proposal(job["proposal_id"])
+    except (KeyError, TypeError):
+        return None
+    if task.get("muted") or task.get("status") in TASK_TERMINAL:
+        return None
+    language = config.get("owner", {}).get("language", "es")
+    lead = t(language, "step_unverified" if status == "unknown" else "step_not_done", title=proposal.get("title", ""))
+    said = " ".join(str(summary or "").split())[:600]
+    payload = build_interrupt(task, [], f"⚠️ {lead} {said}".strip(), language=language, now_dt=now_dt, config=config)
+    payload["urgent"] = True
+    payload["exempt"] = True
+    payload["job_failed"] = job["id"]
+    outbox_id = str(uuid4())
+    created = store.enqueue_notification(
+        outbox_id=outbox_id, destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=failure_key(job["id"]), payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
+    )
+    return outbox_id if created.get("created") else None
+
+
+def notify_unfulfilled(store: Any, config: dict[str, Any], *, task: dict[str, Any], owed: dict[str, Any], now_dt: datetime) -> bool:
+    """Tell the owner, again, that something they asked for is still not done (``radar.pipeline.owed``). It carries
+    the decisions of the task that are open, so the way forward is a button away, and the task's own buttons, so they
+    can close or silence it: only they end these reminders. Outside the daily cap; quiet hours still hold."""
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return False
+    language = config.get("owner", {}).get("language", "es")
+    day = str(owed.get("ordered_at") or owed.get("failed_at") or "")[:10]
+    lines = [t(language, "order_still_undone", day=day, title=owed.get("title") or task.get("title") or "")]
+    if owed.get("reason"):
+        lines.append(t(language, "order_still_undone_why", reason=owed["reason"]))
+    open_steps = [p for p in store.list_proposals(statuses=("pending", "sent"), task_id=task["id"], limit=6)
+                  if p.get("batch_key") != "auto" and decision_like(p)][:2]
+    if not open_steps:
+        lines.append(t(language, "order_still_undone_next"))
+    payload = build_interrupt(task, open_steps, " ".join(lines), language=language, now_dt=now_dt, config=config)
+    payload["exempt"] = True
+    payload["unfulfilled_order"] = owed.get("proposal_id")
+    created = store.enqueue_notification(
+        outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=f"owed:{task['id']}:{iso(now_dt)[:13]}", payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
     )
     return bool(created.get("created"))
 

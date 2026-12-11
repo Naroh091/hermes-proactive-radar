@@ -516,7 +516,7 @@ def apply(
     store: Any, config: dict[str, Any], *, signals: list[dict[str, Any]], extract: dict[str, Any] | None,
     plan: dict[str, Any], now_dt: datetime, preferences: list[dict[str, Any]],
     existing_task: dict[str, Any] | None = None, owner_followup: bool = False, recall: dict[str, Any] | None = None,
-    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False,
+    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False, owner_answered: bool = False,
 ) -> ActResult:
     """``owner_followup`` marks a bundle that answers a step the owner approved: its proposals are
     delivered now and outside the daily notice cap, because the owner was promised a result. ``recall`` is
@@ -525,7 +525,9 @@ def apply(
     thing that reopens a task they closed. ``trigger`` says what set this plan off when there is no bundle to read it
     from: "review" (the task's timer, nothing new) or "job_result" (a step Radar ran came back). ``owner_ordered``
     says the plan follows an answer of the owner's to a notice: the steps it offers are marked as theirs, so the
-    result of one Radar then runs by itself is told to them as that of a step they approved."""
+    result of one Radar then runs by itself is told to them as that of a step they approved. ``owner_answered`` says
+    the bundle is the owner's answer to a notice (a button or their own words) when it is bound to a task and
+    ``signals`` is therefore empty."""
     now = iso(now_dt)
     language = config.get("owner", {}).get("language", "es")
     extract = extract or {}
@@ -730,7 +732,11 @@ def apply(
     # The owner just answered a question of this task: the decision their answer leads to is put to them at once, not
     # in the next reminder. On 2026-11-11 «cancel it» led to «cancel the subscription?», which waited for the summary
     # under a notice that had just said «I'll carry on from there and report back».
-    answered_now = any(s.get("kind") == "user_reply" and (s.get("meta") or {}).get("proposal_id") for s in signals)
+    # A bundle bound to a task reaches this function without its signals, so the answer is also told by the caller:
+    # read from ``signals`` alone, this rule never fired for a task that already existed, which is every answer. On
+    # 2026-12-11 «Ok» to «I found another machine and will reserve it» left the reservation waiting for an approval
+    # nobody asked for, in a plan filed silent.
+    answered_now = owner_answered or any(s.get("kind") == "user_reply" and (s.get("meta") or {}).get("proposal_id") for s in signals)
     owner_steps = [p for p in plan.get("proposals") or [] if p.get("action_class") != "read" or p.get("operation") == "ask"]
     # Whatever the plan said of it: on 2026-11-13 «yes, I will attend» led to «with a guest?», which the plan left silent
     # (nothing due this week); the rule that never leaves an important decision unseen then put it in the reminder, two
@@ -984,7 +990,7 @@ def apply(
                 followup_id=f"task:{task_id}:review", goal_id="tasks", goal_title="Task reviews", reason="next_step",
                 subject_key=f"task:{task_id}", next_check_at=iso(review_at), expires_at=iso(review_at + timedelta(days=30)),
                 assumptions={"kind": "task_review", "task_id": task_id}, now=now, task_id=task_id,
-                timezone=config.get("owner", {}).get("timezone", "UTC"),
+                timezone=config.get("owner", {}).get("timezone", "UTC"), rearm=True,
             )
     else:
         suppressed = updated = restored = withdrawn = asks_dropped = drafts_dropped = closed_subject = 0

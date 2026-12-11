@@ -261,6 +261,13 @@ class Scheduler:
         next_review = refreshed.get("next_review_at")
         if refreshed.get("status") in {"done", "abandoned", "expired"} or not next_review or next_review <= now:
             self.store.finish_followup_check(item["id"], success=True, next_check_at=None, now=iso(self.clock()), complete=True)
+            if next_review and refreshed.get("status") not in {"done", "abandoned", "expired"}:
+                # The review happened and set no later date: the date it answered is cleared, or the task would look
+                # forever as one still owed a review (see ``decay.wake``).
+                try:
+                    self.store.update_task(task_id, now=iso(self.clock()), bump_version=False, next_review_at=None)
+                except (KeyError, ValueError, RuntimeError):
+                    pass
         else:
             self.store.finish_followup_check(item["id"], success=True, next_check_at=next_review, now=iso(self.clock()))
 

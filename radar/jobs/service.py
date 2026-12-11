@@ -428,6 +428,23 @@ def step_status(status: str, *, action_class: str, anomaly: str, effects: list[A
     return "failed" if anomaly or (action_class == "external" and not effects) else "succeeded"
 
 
+def _tell_failed_order(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime) -> str | None:
+    """Queue the owner's notice the moment a step they ordered ends without having done its work (see
+    ``notify_step_failed``). Never raises: the job's outcome stands whatever happens to the notice."""
+    if status == "succeeded" or not job.get("proposal_id") or not job.get("task_id"):
+        return None
+    try:
+        from ..delivery.dispatch import notify_step_failed
+        from ..pipeline.owed import ordered_step
+
+        if not ordered_step(store.get_proposal(job["proposal_id"])):
+            return None
+        return notify_step_failed(store, config, job=job, status=status, summary=summary, now_dt=now_dt)
+    except Exception as exc:
+        log.warning("failure of job %s not told at once: %s", job.get("id"), exc)
+        return None
+
+
 def _settle(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, outcome: JobOutcome, now_dt: datetime) -> bool:
     """The step and the pipeline after a job ended: a cancelled job's step waits to start again (no signal); any
     other end settles the step and emits the ``job_result`` signal."""
@@ -480,6 +497,7 @@ def _settle(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: 
         "branch": str((outcome.result or {}).get("branch") or "")[:200], "repo": str((outcome.result or {}).get("repo") or "")[:200],
         "pr": str((outcome.result or {}).get("pr") or "")[:300], "base": str((outcome.result or {}).get("base") or "")[:100],
     }
+    _tell_failed_order(store, config, job=job, status=status, summary=str(summary), now_dt=now_dt)
     return store.add_signal(
         signal_id=str(uuid4()), source_id=JOBS_SOURCE_ID, kind="job_result", occurred_at=now,
         external_ref=f"job:{job['id']}", group_key=f"task:{task_id}" if task_id else f"job:{job['id']}",
