@@ -20,6 +20,7 @@ SUPPORTED_SOURCE_KINDS = ("http_status", "gmail", "calendar", "github")
 WATCH_RENEWAL_HOURS = 24
 HOLD_MINUTES = 10  # a message about a thread that just moved waits for the re-plan
 FRESH_INTERVAL = timedelta(minutes=3)  # how often one task's thread is re-read before a message
+PARALLEL_BUNDLES = 3  # bundles worked on at once: enough to clear a queue, few enough for the provider's rate limits
 OPEN_FOR_DELIVERY = ("pending", "sent", "snoozed", "waiting", "accepted", "executing")
 
 
@@ -154,6 +155,9 @@ class Scheduler:
         stats["delivered"] = await self._deliver_outbox(now_dt)
         paused = bool(self.runtime is not None and getattr(self.runtime, "paused", False))
         if not paused:
+            if self.runtime is not None:
+                # What the owner said goes before the timers: a review is nobody waiting, an answer is.
+                stats["answers"] = len(await self._process_signals(now_dt, owner_only=True))
             due = self.store.claim_due_followups(now, self.config["scheduler"]["max_concurrent_checks"])
             results = await asyncio.gather(*(self._dispatch(item, now_dt) for item in due), return_exceptions=True)
             stats["claimed"] = len(due)
@@ -316,22 +320,60 @@ class Scheduler:
                     log.warning("source sync failed for %s: %s", source_id, exc)
         return summary
 
-    async def _process_signals(self, now_dt: datetime) -> list[dict[str, Any]]:
+    async def _process_signals(self, now_dt: datetime, *, owner_only: bool = False, group_key: str | None = None) -> list[dict[str, Any]]:
+        """Claim due bundles and work on them, a few at a time: each is two model calls of half a minute, and one
+        after another five bundles kept a tick busy for four minutes. Bundles are of different groups; the leases
+        keep a bundle from being taken twice."""
+        limit = int(self.config.get("limits", {}).get("max_bundles_per_tick", 5))
+        bundles = self.store.claim_signal_bundles(iso(now_dt), iso(now_dt + timedelta(minutes=10)), limit, owner_only=owner_only, group_key=group_key)
+        gate = asyncio.Semaphore(PARALLEL_BUNDLES)
+
+        async def one(bundle: dict[str, Any]) -> dict[str, Any]:
+            async with gate:
+                return await self._process_bundle(bundle, now_dt)
+
+        return list(await asyncio.gather(*(one(bundle) for bundle in bundles)))
+
+    async def _process_bundle(self, bundle: dict[str, Any], now_dt: datetime) -> dict[str, Any]:
         from .pipeline.process import process_bundle
 
-        limit = int(self.config.get("limits", {}).get("max_bundles_per_tick", 5))
-        bundles = self.store.claim_signal_bundles(iso(now_dt), iso(now_dt + timedelta(minutes=10)), limit)
-        outcomes: list[dict[str, Any]] = []
-        for bundle in bundles:
+        try:
+            return await process_bundle(self.runtime, bundle, self.clock())
+        except Exception as exc:
+            log.exception("bundle %s failed", bundle.get("group_key"))
             try:
-                outcomes.append(await process_bundle(self.runtime, bundle, self.clock()))
+                self.store.defer_signals(bundle["signals"], next_attempt_at=iso(now_dt + timedelta(minutes=15)), error=f"{type(exc).__name__}: {str(exc)[:150]}", now=iso(self.clock()))
+            except Exception:
+                pass
+            return {"group": bundle.get("group_key"), "error": str(exc)[:100]}
+
+    async def answer_now(self, task_id: str) -> list[dict[str, Any]]:
+        """Plan from what the owner just said about a task, now, outside the tick (the owner's rule, 2026-12-11: what
+        they acted on does not wait its turn). The delivery of whatever the plan decides follows at once."""
+        if self.runtime is None or getattr(self.runtime, "paused", False) or not task_id:
+            return []
+        now_dt = self.clock()
+        outcomes = await self._process_signals(now_dt, group_key=f"task:{task_id}")
+        if outcomes:
+            try:
+                from .delivery.dispatch import dispatch, select_interrupts
+                from .delivery.remind import compose
+
+                at = self.clock()
+                interrupts = select_interrupts(self.store, self.config, at)
+                for entry in interrupts:  # in prose, as the tick writes them; the classic layout when the model cannot
+                    try:
+                        entry["text"] = await compose(
+                            getattr(self.runtime, "gate", None), items=[{"task": entry["task"], "decision": entry["decision"], "news": entry["news"]}],
+                            language=self.config.get("owner", {}).get("language", "es"), mode="interrupt", template=False,
+                            subject_id=entry["task"]["id"], now=iso(at),
+                        )
+                    except Exception as exc:
+                        log.warning("radar interrupt not composed: %s", exc)
+                dispatch(self.store, self.config, at, interrupts=interrupts)
+                await self._deliver_outbox(self.clock())
             except Exception as exc:
-                log.exception("bundle %s failed", bundle.get("group_key"))
-                try:
-                    self.store.defer_signals(bundle["signals"], next_attempt_at=iso(now_dt + timedelta(minutes=15)), error=f"{type(exc).__name__}: {str(exc)[:150]}", now=iso(self.clock()))
-                except Exception:
-                    pass
-                outcomes.append({"group": bundle.get("group_key"), "error": str(exc)[:100]})
+                log.warning("answer for task %s planned, its notice waits for the tick: %s", task_id, exc)
         return outcomes
 
     def _retry_jobs(self, now_dt: datetime) -> int:

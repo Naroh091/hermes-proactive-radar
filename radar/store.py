@@ -1840,8 +1840,11 @@ class Store:
         ).fetchall()
         return [self._decode(row) or {} for row in rows]
 
-    def claim_signal_bundles(self, now: str, lease_until: str, max_bundles: int) -> list[dict[str, Any]]:
-        """Claim pending signals grouped by ``group_key``; one bundle per group, oldest first.
+    def claim_signal_bundles(self, now: str, lease_until: str, max_bundles: int, *, group_key: str | None = None,
+                             owner_only: bool = False) -> list[dict[str, Any]]:
+        """Claim pending signals grouped by ``group_key``; one bundle per group. What the owner said (a group with a
+        ``user_reply``) goes first, then the oldest: on 2026-12-11 an answer of theirs waited five minutes behind
+        reviews and other mail. ``group_key`` claims that one group; ``owner_only`` claims only what the owner said.
 
         A group is due when any of its signals is; the whole group then travels together, so a chat whose
         turns were deferred at different moments is still judged as one conversation.
@@ -1849,11 +1852,12 @@ class Store:
         bundles: list[dict[str, Any]] = []
         with self.transaction() as db:
             groups = db.execute(
-                """SELECT group_key, MIN(next_attempt_at) AS due FROM signals
+                """SELECT group_key, MIN(next_attempt_at) AS due, MAX(kind='user_reply') AS owner FROM signals
                    WHERE profile_key=? AND owner_id=? AND triage_status='pending'
                      AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<?)
-                   GROUP BY group_key ORDER BY due, group_key LIMIT ?""",
-                (*self._scope_values, now, now, max(1, min(int(max_bundles), 50))),
+                     AND (? IS NULL OR group_key=?)
+                   GROUP BY group_key HAVING (NOT ? OR owner=1) ORDER BY owner DESC, due, group_key LIMIT ?""",
+                (*self._scope_values, now, now, group_key, group_key, bool(owner_only), max(1, min(int(max_bundles), 50))),
             ).fetchall()
             for group in groups:
                 key = group["group_key"]
