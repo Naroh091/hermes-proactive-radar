@@ -459,6 +459,46 @@ def test_the_approval_the_owners_words_lead_to_is_asked_for_at_once_on_a_task_th
     assert "the substitute is a new decision of theirs" in said
 
 
+def test_the_owner_is_told_what_was_done_with_what_they_said(store):
+    """2026-12-11: «ignore everything about that project, I am leaving it» closed the task a minute later, in silence,
+    as two other answers had that day. The owner asked why there was no answer."""
+    from conftest import verify_destination
+
+    from radar.delivery.responses import record_owner_words
+
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    silent = {"disposition": "silent", "reason": "x", "urgency": "whenever", "importance": "low"}
+    closed = {**plan_answer()["task"], "status": "abandoned"}
+
+    def answer(task_id, words, plan, minutes):
+        store.create_task(task_id=task_id, kind="work_item", title=f"Despliegue {task_id}", summary="", entities={}, expectations=[], checklist=[], now=now)
+        notice = {"id": f"o-{task_id}", "task_id": task_id, "payload": {"task_id": task_id, "proposal_ids": [], "text": "¿Redespliego?"}}
+        at = NOW + timedelta(minutes=minutes)
+        assert record_owner_words(store, outbox_row=notice, text=words, actor="telegram:7", channel="telegram", now_dt=at)
+        rt = _runtime(store, cfg, FakeLlm({"radar.plan": [plan]}))
+        bundle = next(b for b in store.claim_signal_bundles(_iso(at), _iso(at + timedelta(minutes=10)), 5) if b["group_key"] == f"task:{task_id}")
+        return asyncio.run(process_bundle(rt, bundle, at))
+
+    told = answer("t1", "ignóralo todo, me bajo del proyecto", plan_answer(task_match={"decision": "completes", "task_id": "t1", "why": "answer"}, task=closed,
+                                                                           proposals=[], notify=silent, message="Archivo el despliegue: no reconstruyo ni redespliego nada."), 5)
+    assert told["answer_outcome"] is True
+    notice = next(row for row in store.list_outbox(limit=10) if (row.get("payload") or {}).get("answer_outcome"))
+    assert notice["payload"]["text"] == "Archivo el despliegue: no reconstruyo ni redespliego nada." and notice["payload"]["exempt"] is True
+    assert notice["payload"]["buttons"] == [] and store.get_task("t1")["status"] == "abandoned"
+    # A plan that wrote nothing still says what became of the task.
+    assert answer("t2", "ignóralo", plan_answer(task_match={"decision": "completes", "task_id": "t2", "why": "answer"}, task=closed, proposals=[], notify=silent, message=""), 20)["answer_outcome"] is True
+    texts = [row["payload"]["text"] for row in store.list_outbox(limit=10) if (row.get("payload") or {}).get("answer_outcome")]
+    assert any("cierro «Despliegue t2»" in text for text in texts)
+    # When the plan leaves a decision in front of them, that decision is the answer: no second message.
+    step = {"title": "Borrar el entorno de pruebas", "rationale": "", "action_class": "external", "operation": "web.act", "when": "", "urgency": "normal",
+            "options": [{"id": "do", "label": "Borrar"}, {"id": "no", "label": "No borrar"}]}
+    left = answer("t3", "vale, pero borra también el entorno de pruebas", plan_answer(task_match={"decision": "advances", "task_id": "t3", "why": "answer"}, proposals=[step], notify=silent, message="Te pido permiso para borrarlo."), 40)
+    assert "answer_outcome" not in left
+    assert "what you did with their decision" in " ".join(reason.PLAN_PROMPT.split())
+
+
 def test_a_step_radar_chose_by_itself_still_follows_the_plan(store):
     from radar.jobs.runner import JobOutcome
     from radar.jobs.service import enqueue_job_for_proposal, record_job_outcome

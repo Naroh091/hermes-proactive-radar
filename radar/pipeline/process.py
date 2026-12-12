@@ -459,6 +459,17 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
 
         summary["result_notice"] = notify_job_result(store, config, task_id=existing_task["id"], signal=kept[-1], now_dt=now_dt,
                                                      message=str((planned or {}).get("message") or ""))
+    spoken = next((s for s in kept if s.get("kind") == "user_reply" and ((s.get("meta") or {}).get("free_text") or (s.get("meta") or {}).get("words"))), None)
+    if existing_task is not None and spoken is not None and not result.proposals and not owner_followup:
+        # The owner said something in their own words and the plan leaves nothing to put in front of them: they are
+        # told what was done with it. (When the plan does leave a decision, that decision is their answer.)
+        from ..delivery.dispatch import notify_answer_outcome
+
+        try:
+            summary["answer_outcome"] = notify_answer_outcome(store, config, task=store.get_task(existing_task["id"]), signal=spoken,
+                                                              message=str((planned or {}).get("message") or ""), now_dt=now_dt)
+        except Exception as exc:
+            log.warning("outcome of the owner's answer on task %s not told: %s", existing_task["id"], exc)
     if existing_task is not None:
         for signal in kept:
             try:

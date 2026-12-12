@@ -346,7 +346,9 @@ Principles, which decide every field below:
    they now wait for someone else or done when their message settles it. bundle.owner_answer (the owner
    answered a notice, with a button or in their own words: "wait for their answer", "I already asked them
    another way"): their words rule; withdraw every step they settle, never re-propose it under another wording,
-   do not tell them what they just said; owner_answer.words is what they wrote, to the letter: read it before
+   do not tell them what they just said. The message then says, in one sentence, what you did with their decision
+   (the task closed, which steps were dropped, what stays open and why): it is sent to them as the confirmation,
+   so it states the outcome and never quotes their words back; owner_answer.words is what they wrote, to the letter: read it before
    answer (the offered answer a reader matched it to, empty when they took none) and, where the two differ, plan
    from the words: "we will let it die" is the decision, whatever answer it was filed under, and it can close the
    task, drop its steps or call for a different step from any that was offered; when they wait for someone else, status waiting with no steps and a
