@@ -512,6 +512,29 @@ def forget_draft(store: Any, task_id: str, now: str) -> None:
         store.update_task(task_id, now=now, bump_version=False, entities=entities)
 
 
+def _tools_to_name(store: Any, task_id: str, item: dict[str, Any]) -> list[str]:
+    """The connector tools the approval of an external step names. What the plan listed, when a connector really has
+    it or a step of this task already needed it; and, for a step whose operation opens no tool and that lists none,
+    what the earlier steps of the task needed: those steps looked, found what doing it takes, and the first approval
+    should already cover it (on 2026-12-11 it did not, and the owner's first yes was bound to fail)."""
+    if item.get("action_class") != "external" or item.get("operation") in ("ask", "check", "inform"):
+        return []
+    from ..jobs.catalogue import connector_tools, known
+    from ..jobs.firewall import MAX_GRANTS, allowed_tools_for
+
+    try:
+        needed = store.needed_tools_for_task(task_id)
+    except Exception:
+        needed = []
+    listed = [str(name) for name in item.get("tools") or []]
+    if listed:
+        catalogue = connector_tools()
+        return [name for name in listed if name in needed or known(name, catalogue)][:MAX_GRANTS]
+    if allowed_tools_for(item.get("operation")):
+        return []  # its operation already opens what it needs (mail, calendar, GitHub)
+    return needed[:MAX_GRANTS]
+
+
 def apply(
     store: Any, config: dict[str, Any], *, signals: list[dict[str, Any]], extract: dict[str, Any] | None,
     plan: dict[str, Any], now_dt: datetime, preferences: list[dict[str, Any]],
@@ -920,11 +943,12 @@ def apply(
             expires_at = iso((when if deliver_after else now_dt) + ttl)
             fingerprint = canonical_hash({"task": task_id, "title": " ".join(item["title"].lower().split())})
             options = item.get("options") or [{"id": "do", "label": t(language, "btn_do")}, {"id": "no", "label": t(language, "btn_no")}]
+            tools_named = _tools_to_name(store, task_id, item)
             params = {"when": item.get("when", ""), "deliver_after": deliver_after, "rationale": item.get("rationale", ""),
                       "message": plan.get("message", ""), "urgency": urgency, "importance": item_importance,
                       **({"owner_followup": True} if owner_followup else {}),
                       **({"owner_ordered": True} if owner_ordered else {}),  # what the owner told Radar to do: its result is owed to them
-                      **({"grant_tools": list(item["tools"])} if item.get("tools") and item.get("action_class") == "external" else {}),
+                      **({"grant_tools": tools_named} if tools_named else {}),  # the connector tools this approval lets the step use
                       **({"correction": True} if correction and item.get("operation") == "inform" else {}),
                       **({"ask": True} if item.get("ask") else {}),
                       **({"protected": True} if item.get("protected") else {}),  # a security flag: crosses quiet hours

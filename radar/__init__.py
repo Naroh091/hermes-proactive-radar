@@ -498,10 +498,10 @@ def guard(ctx, **event) -> dict[str, str] | None:
     refusal = guard_tool_call(str(event.get("tool_name") or ""), event.get("args"), job=job, extra_allow=extra)
     if refusal is not None and job is not None and job.get("job_id"):
         try:
-            from .jobs.firewall import grantable
+            from .jobs.firewall import wanted
 
-            if grantable(event.get("tool_name"), job, refusal):
-                # Kept so the owner can be offered exactly this tool for exactly this step.
+            if wanted(event.get("tool_name"), job, refusal):
+                # Kept so the approval of this task's next step can name the tool, and so the owner can be offered it.
                 _store(ctx).note_blocked_tool(str(job["job_id"]), str(event.get("tool_name") or ""), iso(utc_now()))
         except Exception as exc:
             log.debug("refused tool not noted: %s", exc)

@@ -2589,6 +2589,24 @@ class Store:
                 names.append(name)
         return names
 
+    def needed_tools_for_task(self, task_id: str, limit: int = 6) -> list[str]:
+        """The connector tools the steps of this task needed or were refused, newest first."""
+        rows = self.db.execute(
+            """SELECT a.metadata_redacted_json FROM audit a JOIN jobs j ON j.id=a.subject_id AND j.profile_key=a.profile_key AND j.owner_id=a.owner_id
+               WHERE a.profile_key=? AND a.owner_id=? AND a.event_type='job' AND a.decision_code='tool_blocked' AND j.task_id=?
+               ORDER BY a.created_at DESC, a.id DESC""",
+            (*self._scope_values, task_id),
+        ).fetchall()
+        names: list[str] = []
+        for row in rows:
+            try:
+                name = str(json.loads(row[0] or "{}").get("tool") or "").strip().lower()
+            except ValueError:
+                continue
+            if name and name not in names:
+                names.append(name)
+        return names[:max(1, int(limit))]
+
     def job_sessions_finished_after(self, after: str, limit: int = 200) -> list[tuple[str, str]]:
         """``(finished_at, session_ref)`` of the jobs that ended after ``after`` and ran in a session, oldest first."""
         rows = self.db.execute(

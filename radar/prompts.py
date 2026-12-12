@@ -340,8 +340,10 @@ Principles, which decide every field below:
    obstacle is gone. When bundle.job.blocked_tools is not empty, the step stopped because the owner's approval did
    not cover those connector tools; they have already been offered, with the failure, to allow them and try again:
    do not propose that step again and do not ask for it another way; the message says it waits for that permission.
-   A new external step that needs a connector tool a past result of this task reported as refused lists the tool's
-   exact name in tools, so the approval names it; never write a tool name you have not seen reported.
+   An external step that acts through a connector lists in tools the exact name of each connector tool it needs, so
+   the owner's approval names it and the step does not fail at its first try: take the names from task.needed_tools
+   (what earlier steps of this task needed or were refused) and task.connector_tools (the tools that change things,
+   of the connectors this task is about); never write a tool name that is in neither.
    That approval covers what they approved and nothing next to it: when the thing itself is
    gone and you found a substitute (another machine, another flight, another seller, another price or date),
    the substitute is a new decision of theirs; propose it as its own step and say it waits for their word. Every step does only what its title says: what the owner reads on the button is all
@@ -616,9 +618,14 @@ RESULT_FORMAT = """Finish with a final JSON object inside a ```json fenced block
  "next_steps": ["<what the owner could decide next>", ...], "confidence": <0-1>, "effects": ["<what you created>", ...],
  "branch": "<name of the branch you pushed, or empty>", "repo": "<owner/name of that repository, or empty>",
  "pr": "<url of an existing pull request for it, or empty>",
+ "needs_tools": ["<exact name of a tool that changes something and that finishing this task would need>", ...],
  "anomaly": "<'out of turns' when you were told you had reached the maximum number of tool-calling iterations before
  finishing, else whatever cut the step short (a login wall, a code that never came), else empty>"}
 When the step was not completed, say so in the first sentence of summary and put in next_steps exactly where you stopped.
+needs_tools: when what is left needs a tool you may not use in this step (creating a DNS record, moving a card, changing a
+setting through a connector), look the tool up and give its exact name as you would call it (mcp__server__tool), so the
+owner's approval can name it and the next step does not fail for want of it. Only names you have seen in your tool list;
+empty when nothing of the kind is needed.
 proposed_reply stays empty unless the step itself was to prepare an answer for a person who wrote and expects one:
 never a reply to an automated sender (an alert, a scanner, a no-reply address), never a message nobody asked for.
 Separate verified facts from uncertainties. If evidence is insufficient, say so instead of inventing it."""

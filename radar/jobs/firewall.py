@@ -220,6 +220,15 @@ def grantable(tool_name: Any, job: Mapping[str, Any] | None, refusal: Mapping[st
     return str(refusal.get("message") or "") == block_message(tool_name, "external")
 
 
+def wanted(tool_name: Any, job: Mapping[str, Any] | None, refusal: Mapping[str, Any] | None) -> bool:
+    """A connector tool a step of any class reached for and was refused only because nothing granted it: what the
+    task needs to be done, and so what the approval of its next step should name."""
+    name = str(tool_name or "").strip().lower()
+    if not refusal or not job or not GRANT_NAME.match(name):
+        return False
+    return str(refusal.get("message") or "") == block_message(tool_name, str(job.get("action_class") or "read").lower())
+
+
 def tool_label(tool_name: Any) -> str:
     """``mcp__cloudflare_naroh__execute`` → ``cloudflare_naroh``: the connector, which is what the owner knows it by."""
     parts = str(tool_name or "").split("__")

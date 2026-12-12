@@ -524,6 +524,14 @@ def task_context(store: Any, task: dict[str, Any]) -> dict[str, Any]:
         if p.get("status") == "declined" and not (p.get("response") or {}).get("auto") and not (p.get("response") or {}).get("task_action")
         and not (p.get("response") or {}).get("ack")
     ][:10]
+    try:
+        from ..jobs.catalogue import changing_tools_for
+
+        task["needed_tools"] = store.needed_tools_for_task(task["id"])
+        about = " ".join([str(task.get("title") or ""), str(task.get("summary") or "")] + [str(p.get("title") or "") for p in history[:8]])
+        task["connector_tools"] = changing_tools_for(about)
+    except Exception:
+        task["needed_tools"], task["connector_tools"] = [], {}
     task["unanswered_by_owner"] = [
         p.get("title") for p in history
         if p.get("status") == "expired" and (p.get("params") or {}).get("expired_reason") == "unanswered"

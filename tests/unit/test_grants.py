@@ -92,15 +92,88 @@ def test_a_replan_neither_rewrites_nor_takes_back_the_offer(store):
     assert "bundle.job.blocked_tools" in " ".join(reason.PLAN_PROMPT.split())
 
 
-def test_a_plan_can_name_the_connector_in_the_approval_and_the_button_says_so(store):
+def _catalogue(tmp_path, monkeypatch):
+    """A profile with two connectors, as the host's schema cache describes them."""
+    import json
+
+    import radar.jobs.catalogue as catalogue
+
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "mcp_schema_cache.json").write_text(json.dumps({
+        "cloudflare-naroh": {"tools": [{"name": "execute"}, {"name": "search"}, {"name": "whoami"}]},
+        "trello": {"tools": [{"name": "list_boards"}, {"name": "move_card"}]},
+    }), encoding="utf-8")
+    real = catalogue.connector_tools
+    monkeypatch.setattr(catalogue, "connector_tools", lambda home=None: real(tmp_path))
+    return catalogue
+
+
+def test_the_catalogue_knows_the_connectors_tools_and_which_change_things(tmp_path, monkeypatch):
+    catalogue = _catalogue(tmp_path, monkeypatch)
+    assert catalogue.known(TOOL) and not catalogue.known("mcp__cloudflare_naroh__delete_everything") and not catalogue.known("terminal")
+    about = catalogue.changing_tools_for("El registro A de transcripciones en Cloudflare no existe")
+    assert about == {"cloudflare_naroh": [TOOL]}  # the connector the task is about, and only what changes something
+    assert catalogue.changing_tools_for("Recibo de la luz de diciembre") == {}
+
+
+def test_a_plan_can_name_the_connector_in_the_approval_and_the_button_says_so(store, tmp_path, monkeypatch):
+    _catalogue(tmp_path, monkeypatch)
     cfg = active_config()
     step = {"title": "Recrear el registro A", "rationale": "", "action_class": "external", "operation": "web.act", "when": "", "urgency": "normal",
             "options": [{"id": "recrear", "label": "Recrear ahora"}, {"id": "no", "label": "No recrear"}],
-            "tools": [TOOL, "rm -rf /", "terminal", "MCP__Cloudflare_Naroh__Execute"]}
+            "tools": [TOOL, "rm -rf /", "terminal", "MCP__Cloudflare_Naroh__Execute", "mcp__cloudflare_naroh__invented"]}
     look = {**step, "title": "Mirar la zona", "action_class": "read", "operation": "web.read"}
     plan = reason.validate_plan(plan_answer(proposals=[step, look]))
-    assert plan["proposals"][0]["tools"] == [TOOL] and "tools" not in plan["proposals"][1]  # only real connector names, only on an external step
+    assert plan["proposals"][0]["tools"] == [TOOL, "mcp__cloudflare_naroh__invented"] and "tools" not in plan["proposals"][1]
     result = act.apply(store, cfg, signals=[], extract=None, plan=plan, now_dt=NOW, preferences=[])
     made = next(p for p in store.list_proposals(task_id=result.task_id) if p["title"] == "Recrear el registro A")
-    assert made["params"]["grant_tools"] == [TOOL] and TOOL in allowed_tools_for_step(made).split(",")
+    assert made["params"]["grant_tools"] == [TOOL]  # a name no connector has is not put in front of the owner
+    assert TOOL in allowed_tools_for_step(made).split(",")
     assert proposal_buttons(made, "es")[0]["label"] == "Recrear ahora · usa cloudflare_naroh"
+
+
+def test_what_a_looking_step_says_acting_will_need_is_named_in_the_first_approval(store, tmp_path, monkeypatch):
+    """The owner's point, 2026-12-11: «it makes no sense for the first step to fail». The step that looks reports the
+    tool the step that acts will need; the approval of that step names it, and its first run is let through."""
+    _catalogue(tmp_path, monkeypatch)
+    cfg = active_config()
+    verify_destination(store)
+    now = _iso(NOW)
+    store.create_task(task_id="t1", kind="work_item", title="Migración DNS", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="look", task_id="t1", title="Revisar la zona DNS", reason_text="", action_class="read", operation_id="investigate",
+                               params={}, options=[], urgency="normal", expires_at=_iso(NOW + timedelta(days=3)), fingerprint="look", now=now)
+    store.respond_proposal("look", decision="accepted", response={"auto": True, "trust": "autonomous"}, now=now)
+    assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal("look"), option="do", now_dt=NOW)
+    job = store.claim_queued_jobs(now, _iso(NOW + timedelta(minutes=10)), 2)[0]
+    record_job_outcome(store, cfg, job=job, now_dt=NOW, outcome=JobOutcome("succeeded", summary="Falta el registro A.", result={
+        "needs_tools": [TOOL, "mcp__gmail__send_everything", "terminal"]}))
+    assert store.needed_tools_for_task("t1") == [TOOL]  # only what a connector really has
+    # The plan offers the step that acts and lists no tool: the approval names what the task needs all the same.
+    step = {"title": "Recrear el registro A de transcripciones", "rationale": "", "action_class": "external", "operation": "web.act", "when": "", "urgency": "normal",
+            "options": [{"id": "recrear", "label": "Recrear ahora"}, {"id": "no", "label": "No recrear"}]}
+    plan = reason.validate_plan(plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "job"}, proposals=[step]))
+    act.apply(store, cfg, signals=[], extract=None, plan=plan, now_dt=NOW + timedelta(minutes=5), preferences=[], existing_task=store.get_task("t1"))
+    made = next(p for p in store.list_proposals(statuses=("pending",), task_id="t1") if p["title"].startswith("Recrear"))
+    assert made["params"]["grant_tools"] == [TOOL] and proposal_buttons(made, "es")[0]["label"] == "Recrear ahora · usa cloudflare_naroh"
+    at = NOW + timedelta(minutes=10)
+    assert respond_to_proposal(store, cfg, proposal_id=made["id"], option="recrear", actor="telegram:7", now_dt=at)["outcome"] == "accepted"
+    assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal(made["id"]), option="recrear", now_dt=at)
+    first_try = next(j for j in store.list_jobs(task_id="t1") if j["proposal_id"] == made["id"])
+    assert guard_tool_call(TOOL, {"code": "create record"}, job=parse_mark(first_try["prompt"])) is None
+    # A step whose operation already opens its tools (a mail reply) is not handed the task's connector on top.
+    mail = {"title": "Responder a Ana", "rationale": "", "action_class": "external", "operation": "gmail.reply", "when": "", "urgency": "normal", "options": []}
+    assert act._tools_to_name(store, "t1", mail) == []
+    # The task's context tells the planner what was needed and what the connector offers.
+    from radar.pipeline.process import task_context
+
+    context = task_context(store, {**store.get_task("t1"), "summary": "El registro de Cloudflare no existe"})
+    assert context["needed_tools"] == [TOOL] and context["connector_tools"] == {"cloudflare_naroh": [TOOL]}
+
+
+def test_a_tool_a_looking_step_reached_for_is_kept_too():
+    from radar.jobs.firewall import wanted
+
+    read = {"action_class": "read", "allow": ""}
+    assert wanted(TOOL, read, guard_tool_call(TOOL, {}, job=read))  # refused, and remembered for the step that acts
+    assert not wanted("terminal", read, {"action": "block", "message": block_message("terminal", "read")})
+    assert not wanted(TOOL, read, None)

@@ -462,6 +462,24 @@ def step_status(status: str, *, action_class: str, anomaly: str, effects: list[A
     return "failed" if anomaly or (action_class == "external" and not effects) else "succeeded"
 
 
+def _note_needed_tools(store: Any, job: dict[str, Any], names: Any, now: str) -> None:
+    """Keep the connector tools a step reported it would need to finish the task (``needs_tools``), when they are tools
+    a connector of the profile really has: the approval of the next step names them."""
+    if not isinstance(names, list) or not names:
+        return
+    try:
+        from .catalogue import connector_tools, known
+
+        catalogue = connector_tools()
+        seen = set(store.blocked_tools_for_job(job["id"]))
+        for name in [str(n or "").strip().lower() for n in names][:6]:
+            if name and name not in seen and known(name, catalogue):
+                store.note_blocked_tool(job["id"], name, now)
+                seen.add(name)
+    except Exception as exc:
+        log.debug("needed tools of job %s not noted: %s", job.get("id"), exc)
+
+
 def _blocked_tools(store: Any, job: dict[str, Any]) -> list[str]:
     """The connector tools the firewall refused this job only for want of a grant (recorded by the ``pre_tool_call``
     hook as it refused them), in a step the owner approved."""
@@ -573,6 +591,7 @@ def _settle(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: 
         "branch": str((outcome.result or {}).get("branch") or "")[:200], "repo": str((outcome.result or {}).get("repo") or "")[:200],
         "pr": str((outcome.result or {}).get("pr") or "")[:300], "base": str((outcome.result or {}).get("base") or "")[:100],
     }
+    _note_needed_tools(store, job, (outcome.result or {}).get("needs_tools"), now)
     blocked = _blocked_tools(store, job) if status != "succeeded" else []
     if blocked:
         meta["blocked_tools"] = blocked
