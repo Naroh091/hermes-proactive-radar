@@ -2566,6 +2566,47 @@ class Store:
         ).fetchone()
         return self._decode(row)
 
+    def note_blocked_tool(self, job_id: str, tool_name: str, now: str) -> None:
+        """A connector tool the firewall refused a job for want of a grant, kept so the owner can be offered it."""
+        from uuid import uuid4
+
+        self.add_audit(audit_id=str(uuid4()), event_type="job", subject_type="job", subject_id=job_id, correlation_id=None,
+                       actor_kind="scheduler", decision_code="tool_blocked", metadata={"tool": str(tool_name)[:140]}, now=now)
+
+    def blocked_tools_for_job(self, job_id: str) -> list[str]:
+        rows = self.db.execute(
+            """SELECT metadata_redacted_json FROM audit WHERE profile_key=? AND owner_id=? AND event_type='job'
+                 AND decision_code='tool_blocked' AND subject_id=? ORDER BY created_at, id""",
+            (*self._scope_values, job_id),
+        ).fetchall()
+        names: list[str] = []
+        for row in rows:
+            try:
+                name = str(json.loads(row[0] or "{}").get("tool") or "").strip().lower()
+            except ValueError:
+                continue
+            if name and name not in names:
+                names.append(name)
+        return names
+
+    def needed_tools_for_task(self, task_id: str, limit: int = 6) -> list[str]:
+        """The connector tools the steps of this task needed or were refused, newest first."""
+        rows = self.db.execute(
+            """SELECT a.metadata_redacted_json FROM audit a JOIN jobs j ON j.id=a.subject_id AND j.profile_key=a.profile_key AND j.owner_id=a.owner_id
+               WHERE a.profile_key=? AND a.owner_id=? AND a.event_type='job' AND a.decision_code='tool_blocked' AND j.task_id=?
+               ORDER BY a.created_at DESC, a.id DESC""",
+            (*self._scope_values, task_id),
+        ).fetchall()
+        names: list[str] = []
+        for row in rows:
+            try:
+                name = str(json.loads(row[0] or "{}").get("tool") or "").strip().lower()
+            except ValueError:
+                continue
+            if name and name not in names:
+                names.append(name)
+        return names[:max(1, int(limit))]
+
     def job_sessions_finished_after(self, after: str, limit: int = 200) -> list[tuple[str, str]]:
         """``(finished_at, session_ref)`` of the jobs that ended after ``after`` and ran in a session, oldest first."""
         rows = self.db.execute(

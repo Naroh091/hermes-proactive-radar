@@ -544,7 +544,8 @@ def failure_key(job_id: Any) -> str:
     return f"jobfailed:{job_id}"
 
 
-def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime) -> str | None:
+def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime,
+                       offer: dict[str, Any] | None = None, tools: list[str] | None = None) -> str | None:
     """A step the owner ordered did not do its work: they are told the moment it ends, before any plan is made of it.
 
     The owner's rule (2026-12-11): «when a step fails you must tell me at once, when the failure happens». Until then
@@ -563,7 +564,12 @@ def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any
     language = config.get("owner", {}).get("language", "es")
     lead = t(language, "step_unverified" if status == "unknown" else "step_not_done", title=proposal.get("title", ""))
     said = " ".join(str(summary or "").split())[:600]
-    payload = build_interrupt(task, [], f"⚠️ {lead} {said}".strip(), language=language, now_dt=now_dt, config=config)
+    if tools:
+        # The approval did not cover the connector the step needed: said in plain words, with the way out on a button.
+        from ..jobs.firewall import tool_label
+
+        said = f"{said} {t(language, 'step_needs_tool', tools=', '.join(dict.fromkeys(tool_label(tool) for tool in tools)))}".strip()
+    payload = build_interrupt(task, [offer] if offer else [], f"⚠️ {lead} {said}".strip(), language=language, now_dt=now_dt, config=config)
     payload["urgent"] = True
     payload["exempt"] = True
     payload["job_failed"] = job["id"]

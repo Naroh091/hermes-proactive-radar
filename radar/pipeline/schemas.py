@@ -127,6 +127,7 @@ PLAN_SCHEMA = _obj(
             "then": {"type": "string", "enum": ["step", "nothing"]},  # for "ask": does an answer lead anywhere?
             "attachments": _arr(_STR),  # only for a mail step: absolute paths of the files that travel with the reply
             "basis": {"type": "string", "enum": DRAFT_BASES + [""]},  # for a mail step: why the draft is worth sending
+            "tools": _arr(_STR),  # for an external step: full names of the connector tools a past result reported as refused
         })),
         "notify": _obj({
             "disposition": {"type": "string", "enum": DISPOSITIONS},

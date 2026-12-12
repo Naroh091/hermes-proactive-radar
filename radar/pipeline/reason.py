@@ -221,6 +221,13 @@ def validate_plan(raw: Any) -> dict[str, Any]:
             entry["fact"] = {"key": _clip(fact.get("key"), 80), "yes": _clip_words(fact.get("yes"), 300), "no": _clip_words(fact.get("no"), 300)}
         if operation == "ask":
             entry["then"] = item.get("then") if item.get("then") in ("step", "nothing") else ""  # "" = not said: kept
+        if entry["action_class"] == "external":
+            from ..jobs.firewall import GRANT_NAME, MAX_GRANTS
+
+            named = [str(name or "").strip().lower() for name in (item.get("tools") or []) if isinstance(name, str)]
+            named = [name for name in dict.fromkeys(named) if GRANT_NAME.match(name)][:MAX_GRANTS]
+            if named:
+                entry["tools"] = named  # connector tools the step needs named in its approval
         if operation.startswith("gmail."):
             entry["basis"] = item.get("basis") if item.get("basis") in DRAFT_BASES else ""  # "" = no basis: dropped
             entry["attachments"] = [_clip(a, 500) for a in (item.get("attachments") or []) if isinstance(a, str) and a.strip()][:8]
