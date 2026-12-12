@@ -49,9 +49,17 @@ def proposal_buttons(proposal: dict[str, Any], language: str) -> list[dict[str, 
     if len(options) == 1:
         options.append({"id": "no", "label": t(language, "btn_no")})
     row = []
-    for option in options[:3]:
+    params = proposal.get("params") or {}
+    named = [str(name) for name in params.get("grant_tools") or [] if name]
+    for position, option in enumerate(options[:3]):
         data = f"{CALLBACK_PREFIX}:{proposal['id']}:{option['id']}"[:64]
-        row.append({"label": fit(str(option["label"]), MAX_LABEL), "data": data})
+        label = str(option["label"])
+        if named and position == 0 and not params.get("retry_of"):
+            # What the owner approves, they read on the button: this yes also lets the step use that connector.
+            from ..jobs.firewall import tool_label
+
+            label = t(language, "btn_with_tool", label=label, tool=", ".join(dict.fromkeys(tool_label(name) for name in named)))
+        row.append({"label": fit(label, MAX_LABEL), "data": data})
     return row
 
 

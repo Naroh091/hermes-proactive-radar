@@ -307,10 +307,10 @@ class Runtime:
                     except Exception:
                         operation = ""
                 if job.get("action_class") == "external" and job.get("proposal_id"):
-                    from .jobs.firewall import allowed_tools_for
+                    from .jobs.firewall import allowed_tools_for_step
 
                     try:
-                        allow = allowed_tools_for(operation or None)
+                        allow = allowed_tools_for_step(self.store.get_proposal(job["proposal_id"]))
                     except Exception:
                         allow = ""
                 task = {}

@@ -77,7 +77,7 @@ def _synthetic_extract_from_job(signal: dict[str, Any], task: dict[str, Any]) ->
         "entities": {}, "expectations": [], "facts_learned": [], "proposed_reply": meta.get("proposed_reply", ""),
         "keep_full_content": False, "needs_thread": False,
         "job": {"status": meta.get("status"), "step": " ".join(str(signal.get("title") or "").split("] ", 1)[-1].split()),
-                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""),
+                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""), "blocked_tools": list(meta.get("blocked_tools") or []),
                 "findings": meta.get("findings", []), "refs": meta.get("refs", []),
                 "next_steps": meta.get("next_steps", []), "effects": meta.get("effects", []),
                 "branch": meta.get("branch", ""), "repo": meta.get("repo", ""), "pr": meta.get("pr", ""), "base": meta.get("base", "")},
@@ -524,6 +524,14 @@ def task_context(store: Any, task: dict[str, Any]) -> dict[str, Any]:
         if p.get("status") == "declined" and not (p.get("response") or {}).get("auto") and not (p.get("response") or {}).get("task_action")
         and not (p.get("response") or {}).get("ack")
     ][:10]
+    try:
+        from ..jobs.catalogue import changing_tools_for
+
+        task["needed_tools"] = store.needed_tools_for_task(task["id"])
+        about = " ".join([str(task.get("title") or ""), str(task.get("summary") or "")] + [str(p.get("title") or "") for p in history[:8]])
+        task["connector_tools"] = changing_tools_for(about)
+    except Exception:
+        task["needed_tools"], task["connector_tools"] = [], {}
     task["unanswered_by_owner"] = [
         p.get("title") for p in history
         if p.get("status") == "expired" and (p.get("params") or {}).get("expired_reason") == "unanswered"

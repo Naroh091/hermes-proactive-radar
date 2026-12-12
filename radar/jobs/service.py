@@ -12,7 +12,7 @@ from ..models import TASK_TERMINAL
 from ..reversibility import proposal_class
 from ..trust import AGENT_CHANNELS, EMAIL_SEND, may_auto_run, owner_only
 from ..operations import native
-from .firewall import allowed_tools_for
+from .firewall import allowed_tools_for, allowed_tools_for_step, tool_label
 from .prompts import build_job_prompt
 from .runner import JobOutcome
 
@@ -182,7 +182,7 @@ def enqueue_job_for_proposal(
     grant = None if auto else _grant(proposal, option, now)
     job_id = str(uuid4())
     action_class = proposal_class(proposal)
-    allow = allowed_tools_for(proposal.get("operation_id")) if action_class == "external" else ""
+    allow = allowed_tools_for_step(proposal) if action_class == "external" else ""
     prompt = build_job_prompt(
         task=task, proposal=proposal, option=option, action_class=action_class,
         signals=signals, facts=facts, owner=config.get("owner", {}), workdir=workdir, grant=grant, job_id=job_id, allow=allow,
@@ -462,7 +462,67 @@ def step_status(status: str, *, action_class: str, anomaly: str, effects: list[A
     return "failed" if anomaly or (action_class == "external" and not effects) else "succeeded"
 
 
-def _tell_failed_order(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime) -> str | None:
+def _note_needed_tools(store: Any, job: dict[str, Any], names: Any, now: str) -> None:
+    """Keep the connector tools a step reported it would need to finish the task (``needs_tools``), when they are tools
+    a connector of the profile really has: the approval of the next step names them."""
+    if not isinstance(names, list) or not names:
+        return
+    try:
+        from .catalogue import connector_tools, known
+
+        catalogue = connector_tools()
+        seen = set(store.blocked_tools_for_job(job["id"]))
+        for name in [str(n or "").strip().lower() for n in names][:6]:
+            if name and name not in seen and known(name, catalogue):
+                store.note_blocked_tool(job["id"], name, now)
+                seen.add(name)
+    except Exception as exc:
+        log.debug("needed tools of job %s not noted: %s", job.get("id"), exc)
+
+
+def _blocked_tools(store: Any, job: dict[str, Any]) -> list[str]:
+    """The connector tools the firewall refused this job only for want of a grant (recorded by the ``pre_tool_call``
+    hook as it refused them), in a step the owner approved."""
+    if str(job.get("action_class") or "") != "external":
+        return []
+    try:
+        return store.blocked_tools_for_job(job["id"])[:3]
+    except Exception:
+        return []
+
+
+def _offer_grant(store: Any, config: dict[str, Any], *, job: dict[str, Any], tools: list[str], now_dt: datetime) -> dict[str, Any] | None:
+    """The same step, offered again with the tools it was refused named in the approval: «allow X and try again». It is
+    the only way this step can be done by Radar, so it is put to the owner with the failure, not left for a plan to
+    re-offer the step as it was (which the owner approved twice on 2026-12-11, to the same refusal)."""
+    from ..i18n import t
+    from ..models import canonical_hash
+    from ..pipeline.owed import ordered_step
+
+    try:
+        proposal = store.get_proposal(job["proposal_id"])
+        if not ordered_step(proposal) or not job.get("task_id"):
+            return None
+        language = config.get("owner", {}).get("language", "es")
+        names = ", ".join(dict.fromkeys(tool_label(tool) for tool in tools))
+        now = iso(now_dt)
+        created = store.create_task_proposal(
+            proposal_id=str(uuid4()), task_id=job["task_id"], title=str(proposal.get("title") or ""),
+            reason_text=t(language, "grant_rationale", tools=names), action_class="external", operation_id=proposal.get("operation_id") or None,
+            params={"grant_tools": list(tools), "owner_ordered": True, "retry_of": proposal["id"], "importance": "high", "urgency": "today",
+                    "message": t(language, "grant_rationale", tools=names)},
+            options=[{"id": "permitir", "label": t(language, "btn_grant_retry", tool=names)[:60]}, {"id": "no", "label": t(language, "btn_no_grant")}],
+            urgency="high", expires_at=iso(now_dt + timedelta(hours=72)),
+            fingerprint=canonical_hash({"task": job["task_id"], "grant": proposal["id"], "tools": sorted(tools)}), now=now, batch_key="silent",
+        )
+        return store.get_proposal(created["id"]) if created.get("created") else None
+    except Exception as exc:
+        log.warning("grant for job %s not offered: %s", job.get("id"), exc)
+        return None
+
+
+def _tell_failed_order(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime,
+                       offer: dict[str, Any] | None = None, tools: list[str] | None = None) -> str | None:
     """Queue the owner's notice the moment a step they ordered ends without having done its work (see
     ``notify_step_failed``). Never raises: the job's outcome stands whatever happens to the notice."""
     if status == "succeeded" or not job.get("proposal_id") or not job.get("task_id"):
@@ -473,7 +533,7 @@ def _tell_failed_order(store: Any, config: dict[str, Any], *, job: dict[str, Any
 
         if not ordered_step(store.get_proposal(job["proposal_id"])):
             return None
-        return notify_step_failed(store, config, job=job, status=status, summary=summary, now_dt=now_dt)
+        return notify_step_failed(store, config, job=job, status=status, summary=summary, now_dt=now_dt, offer=offer, tools=tools or [])
     except Exception as exc:
         log.warning("failure of job %s not told at once: %s", job.get("id"), exc)
         return None
@@ -531,7 +591,12 @@ def _settle(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: 
         "branch": str((outcome.result or {}).get("branch") or "")[:200], "repo": str((outcome.result or {}).get("repo") or "")[:200],
         "pr": str((outcome.result or {}).get("pr") or "")[:300], "base": str((outcome.result or {}).get("base") or "")[:100],
     }
-    _tell_failed_order(store, config, job=job, status=status, summary=str(summary), now_dt=now_dt)
+    _note_needed_tools(store, job, (outcome.result or {}).get("needs_tools"), now)
+    blocked = _blocked_tools(store, job) if status != "succeeded" else []
+    if blocked:
+        meta["blocked_tools"] = blocked
+    offer = _offer_grant(store, config, job=job, tools=blocked, now_dt=now_dt) if blocked else None
+    _tell_failed_order(store, config, job=job, status=status, summary=str(summary), now_dt=now_dt, offer=offer, tools=blocked)
     return store.add_signal(
         signal_id=str(uuid4()), source_id=JOBS_SOURCE_ID, kind="job_result", occurred_at=now,
         external_ref=f"job:{job['id']}", group_key=f"task:{task_id}" if task_id else f"job:{job['id']}",
