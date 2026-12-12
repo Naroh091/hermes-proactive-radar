@@ -67,3 +67,40 @@ def changing_tools_for(text: Any, catalogue: dict[str, list[str]] | None = None,
         if len(out) >= servers:
             break
     return out
+
+
+_NAMED = re.compile(r"mcp__[a-z0-9_.-]{1,60}__[a-z0-9_.-]{1,60}", re.IGNORECASE)
+
+
+def task_needed_tools(store: Any, task_id: str, catalogue: dict[str, list[str]] | None = None, *, limit: int = 6) -> list[str]:
+    """The connector tools this task's steps needed: what was recorded as they ran, then the tools their results name
+    as refused, for the steps that ran before anything was recorded («radar refused mcp__cloudflare_naroh__execute» in
+    a job's own account of what stopped it). Only names a connector of the profile really has."""
+    try:
+        names = list(store.needed_tools_for_task(task_id, limit=limit))
+    except Exception:
+        names = []
+    try:
+        jobs = store.list_jobs(task_id=task_id, limit=12)
+    except Exception:
+        jobs = []
+    found: list[str] = []
+    for job in jobs:
+        text = f"{job.get('error') or ''} {job.get('result_summary') or ''}"
+        found.extend(match.group(0).lower().rstrip(".") for match in _NAMED.finditer(text))
+    if found:
+        catalogue = connector_tools() if catalogue is None else catalogue
+        for name in found:
+            if name not in names and known(name, catalogue):
+                names.append(name)
+    return names[:limit]
+
+
+def task_text(store: Any, task: dict[str, Any], history: list[dict[str, Any]] | None = None) -> str:
+    """What a task is about, in words: its title and summary, its steps and what their results said."""
+    parts = [str(task.get("title") or ""), str(task.get("summary") or "")] + [str(p.get("title") or "") for p in (history or [])[:8]]
+    try:
+        parts += [f"{job.get('result_summary') or ''} {job.get('error') or ''}" for job in store.list_jobs(task_id=task["id"], limit=6)]
+    except Exception:
+        pass
+    return " ".join(parts)

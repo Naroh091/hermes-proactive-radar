@@ -177,3 +177,21 @@ def test_a_tool_a_looking_step_reached_for_is_kept_too():
     assert wanted(TOOL, read, guard_tool_call(TOOL, {}, job=read))  # refused, and remembered for the step that acts
     assert not wanted("terminal", read, {"action": "block", "message": block_message("terminal", "read")})
     assert not wanted(TOOL, read, None)
+
+
+def test_a_tool_named_in_an_earlier_result_as_refused_counts_for_tasks_older_than_the_record(store, tmp_path, monkeypatch):
+    """The task of 2026-12-11 had failed twice before anything was recorded: its jobs' own accounts name the tool."""
+    from radar.jobs.catalogue import task_needed_tools
+
+    _catalogue(tmp_path, monkeypatch)
+    cfg = active_config()
+    now = _iso(NOW)
+    store.create_task(task_id="t1", kind="work_item", title="Migración DNS", summary="", entities={}, expectations=[], checklist=[], now=now)
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title="Recrear el registro A", reason_text="", action_class="external", operation_id="web.act",
+                               params={}, options=[{"id": "do", "label": "Recrear"}], urgency="normal", expires_at=_iso(NOW + timedelta(days=3)), fingerprint="p1", now=now)
+    store.respond_proposal("p1", decision="accepted", response={"option": "do", "actor": "telegram:7", "channel": "telegram"}, now=now)
+    assert enqueue_job_for_proposal(store, cfg, proposal=store.get_proposal("p1"), option="do", now_dt=NOW)
+    job = store.claim_queued_jobs(now, _iso(NOW + timedelta(minutes=10)), 2)[0]
+    record_job_outcome(store, cfg, job=job, now_dt=NOW, outcome=JobOutcome(
+        "succeeded", summary="No se recreó.", error="radar refused mcp__cloudflare_naroh__execute por política solo-lectura del paso; también mcp__nada__inventado"))
+    assert task_needed_tools(store, "t1") == [TOOL]

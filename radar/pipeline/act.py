@@ -519,16 +519,13 @@ def _tools_to_name(store: Any, task_id: str, item: dict[str, Any]) -> list[str]:
     should already cover it (on 2026-12-11 it did not, and the owner's first yes was bound to fail)."""
     if item.get("action_class") != "external" or item.get("operation") in ("ask", "check", "inform"):
         return []
-    from ..jobs.catalogue import connector_tools, known
+    from ..jobs.catalogue import connector_tools, known, task_needed_tools
     from ..jobs.firewall import MAX_GRANTS, allowed_tools_for
 
-    try:
-        needed = store.needed_tools_for_task(task_id)
-    except Exception:
-        needed = []
+    catalogue = connector_tools()
+    needed = task_needed_tools(store, task_id, catalogue)
     listed = [str(name) for name in item.get("tools") or []]
     if listed:
-        catalogue = connector_tools()
         return [name for name in listed if name in needed or known(name, catalogue)][:MAX_GRANTS]
     if allowed_tools_for(item.get("operation")):
         return []  # its operation already opens what it needs (mail, calendar, GitHub)
