@@ -536,7 +536,7 @@ def apply(
     store: Any, config: dict[str, Any], *, signals: list[dict[str, Any]], extract: dict[str, Any] | None,
     plan: dict[str, Any], now_dt: datetime, preferences: list[dict[str, Any]],
     existing_task: dict[str, Any] | None = None, owner_followup: bool = False, recall: dict[str, Any] | None = None,
-    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False, owner_answered: bool = False,
+    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False, owner_answered: bool = False, owner_at: str = "",
 ) -> ActResult:
     """``owner_followup`` marks a bundle that answers a step the owner approved: its proposals are
     delivered now and outside the daily notice cap, because the owner was promised a result. ``recall`` is
@@ -945,6 +945,7 @@ def apply(
                       "message": plan.get("message", ""), "urgency": urgency, "importance": item_importance,
                       **({"owner_followup": True} if owner_followup else {}),
                       **({"owner_ordered": True} if owner_ordered else {}),  # what the owner told Radar to do: its result is owed to them
+                      **({"owner_at": owner_at} if owner_at and answered_now else {}),  # they spoke just then: the answer does not wait for morning
                       **({"grant_tools": tools_named} if tools_named else {}),  # the connector tools this approval lets the step use
                       **({"correction": True} if correction and item.get("operation") == "inform" else {}),
                       **({"ask": True} if item.get("ask") else {}),

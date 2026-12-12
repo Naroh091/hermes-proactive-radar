@@ -20,6 +20,7 @@ SUPPORTED_SOURCE_KINDS = ("http_status", "gmail", "calendar", "github")
 WATCH_RENEWAL_HOURS = 24
 HOLD_MINUTES = 10  # a message about a thread that just moved waits for the re-plan
 FRESH_INTERVAL = timedelta(minutes=3)  # how often one task's thread is re-read before a message
+OWNER_HERE_MINUTES = 30  # how long after the owner's own word an answer to it may cross quiet hours
 PARALLEL_BUNDLES = 3  # bundles worked on at once: enough to clear a queue, few enough for the provider's rate limits
 OPEN_FOR_DELIVERY = ("pending", "sent", "snoozed", "waiting", "accepted", "executing")
 
@@ -618,6 +619,11 @@ class Scheduler:
         from .delivery.cadence import LEAD_MINUTES, parse_moment
 
         if payload.get("protected") or payload.get("forced"):  # a security flag, or the owner's own «send it now»
+            return True
+        spoke = parse_moment(payload.get("owner_at"))
+        if spoke is not None and timedelta(0) <= now_dt - spoke <= timedelta(minutes=OWNER_HERE_MINUTES):
+            # The owner wrote or pressed a button minutes ago: they are awake and this answers them. On 2026-12-12 at
+            # 01:25 «retry» was answered with a message held until 08:00.
             return True
         if not payload.get("urgent") or payload.get("own_doing"):
             # What Radar itself raised in a task the owner worked through in a chat never wakes them: on 2026-11-10

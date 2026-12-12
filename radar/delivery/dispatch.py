@@ -387,6 +387,9 @@ def dispatch(store: Any, config: dict[str, Any], now_dt: datetime, *, reminder: 
                                    now_dt=now_dt, config=config)
         payload["urgent"] = any(_urgent(p) for p in items)
         payload["protected"] = any((p.get("params") or {}).get("protected") for p in items)
+        spoke = max((str((p.get("params") or {}).get("owner_at") or "") for p in items), default="")
+        if spoke:
+            payload["owner_at"] = spoke  # an answer to what the owner just said: it reaches them while they are there
         if all((p.get("params") or {}).get("own_doing") for p in items):
             payload["own_doing"] = True  # raised by Radar's own review or step in a chat task: it waits for the morning
         due = _earliest_deadline(task, items, config)
@@ -527,6 +530,13 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
                                context=thread_context(store, task["id"], config, now_dt=now_dt), now_dt=now_dt, config=config)
     payload["urgent"] = not done
     payload["exempt"] = True
+    if meta.get("proposal_id"):
+        try:
+            approved = store.get_proposal(meta["proposal_id"])
+            if not (approved.get("response") or {}).get("auto"):
+                payload["owner_at"] = str(approved.get("responded_at") or "")  # approved minutes ago: they are waiting to hear
+        except KeyError:
+            pass
     if task.get("kind") == "work_item" and status == "succeeded" and (meta.get("findings") or meta.get("effects")):
         document = report_document(store, task, language=language, now_dt=now_dt)
         if document:
@@ -557,6 +567,7 @@ def notify_answer_outcome(store: Any, config: dict[str, Any], *, task: dict[str,
         payload["buttons"] = []  # nothing left to press on a task that is closed
     payload["exempt"] = True
     payload["answer_outcome"] = signal.get("id")
+    payload["owner_at"] = str(signal.get("occurred_at") or iso(now_dt))
     created = store.enqueue_notification(
         outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
         notification_key=f"answered:{signal.get('id')}", payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
@@ -597,6 +608,8 @@ def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any
     payload["urgent"] = True
     payload["exempt"] = True
     payload["job_failed"] = job["id"]
+    if not (proposal.get("response") or {}).get("auto"):
+        payload["owner_at"] = str(proposal.get("responded_at") or "")  # they approved it just now and are waiting to hear
     outbox_id = str(uuid4())
     created = store.enqueue_notification(
         outbox_id=outbox_id, destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,

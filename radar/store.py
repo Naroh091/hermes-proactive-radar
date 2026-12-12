@@ -1684,6 +1684,16 @@ class Store:
         self.cancel_task_followups(task_id, now)
         return True
 
+    def wake_task_proposals(self, task_id: str, now: str) -> int:
+        """Lift the owner's own «later» from the steps of one task: they have just spoken about it again."""
+        with self.transaction() as db:
+            cursor = db.execute(
+                """UPDATE proposals SET status='pending', snoozed_until=NULL, outbox_id=NULL, updated_at=?, revision=revision+1
+                   WHERE profile_key=? AND owner_id=? AND task_id=? AND status='snoozed'""",
+                (now, *self._scope_values, task_id),
+            )
+        return cursor.rowcount
+
     def wake_snoozed_proposals(self, now: str) -> int:
         with self.transaction() as db:
             cursor = db.execute(
