@@ -189,6 +189,13 @@ def select_reminder(store: Any, config: dict[str, Any], now_dt: datetime) -> dic
     for task, items in _group_by_task(store, pending):
         if _hold_for_cooldown(task["id"], reminded, answered, now_dt, cooldown) or _owes_answer(task["id"], owed, answered):
             continue  # reminded within the cooldown, or a question of this task still unanswered: one notice per task, decision or news
+        spoke = answered.get(task["id"])
+        if spoke is not None and timedelta(0) <= now_dt - spoke < timedelta(minutes=AFTER_ANSWER_MINUTES):
+            # They have just answered about this task: no reminder on its heels (what their answer leads to interrupts
+            # on its own). Only what cannot wait half an hour still goes.
+            items = [p for p in items if p.get("urgency") == "high"]
+            if not items:
+                continue
         for proposal in items:
             if needs_consent(config, task, proposal):
                 decisions.append((task, proposal))
@@ -221,6 +228,12 @@ def select_reminder(store: Any, config: dict[str, Any], now_dt: datetime) -> dic
         news.sort(key=lambda pair: _rank_key(*pair))
     count = max(1, int(notifications.get("reminder_items", 1) or 1))
     chosen = decisions[:count] if decisions_due else []
+    if chosen:
+        # One matter, one message: the other decisions waiting on the same task are asked with it, not one by one as
+        # each is answered (the owner, 2026-12-12: «they are about the same thing, no follow-ups»).
+        first = chosen[0][0]["id"]
+        siblings = [pair for pair in decisions if pair[0]["id"] == first and pair not in chosen]
+        chosen = (chosen + siblings)[:max(count, MATTER_DECISIONS)]
     if chosen:
         chosen_news = [pair for pair in news if pair[0]["id"] == chosen[0][0]["id"]][:1]
         items = [{"task": task, "decision": proposal, "news": [n for t_, n in chosen_news if t_["id"] == task["id"]],
@@ -335,8 +348,9 @@ def select_interrupts(store: Any, config: dict[str, Any], now_dt: datetime) -> l
         steps = [p for p in items if p.get("operation_id") not in ("inform", "check", "ask") and needs_consent(config, task, p)]
         asks = [p for p in items if p.get("operation_id") == "inform" and (p.get("params") or {}).get("ask")]
         news = [p for p in items if p.get("operation_id") == "inform" and not (p.get("params") or {}).get("ask")]
-        out.append({"task": task, "items": items, "decision": next(iter(questions + steps + asks), None), "news": news,
-                    "settled": settled_questions(store, task["id"])})
+        decisions = questions + steps + asks
+        out.append({"task": task, "items": items, "decision": next(iter(decisions), None), "decisions": decisions[:MATTER_DECISIONS],
+                    "news": news, "settled": settled_questions(store, task["id"])})
     return out
 
 
@@ -644,6 +658,8 @@ def notify_unfulfilled(store: Any, config: dict[str, Any], *, task: dict[str, An
 
 
 RESEND_EVERY_MINUTES = 30
+MATTER_DECISIONS = 2  # how many decisions of one task one message may carry (what the composer writes into one message)
+AFTER_ANSWER_MINUTES = 30  # after the owner answers about a task, how long a reminder about that task waits
 
 
 def resend_decision(store: Any, config: dict[str, Any], *, proposal: dict[str, Any], now_dt: datetime) -> bool:

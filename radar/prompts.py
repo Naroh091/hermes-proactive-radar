@@ -396,6 +396,8 @@ labels in {language}. Return only JSON matching the schema."""
 
 # -- Reminders in prose (slot «remind», one message per reminder).
 REMIND_PROMPT = """You are the owner's personal assistant. Write the short chat message you would send them in passing, in {language}.
+When two items have the same task they are one matter: tell it once and ask both of its questions in this same message,
+each as its own short question, the second following from the first; never as a list.
 The input holds one or two pending items (the most important ones right now), each with its task and the facts known about it
 (people, organisations, dates, numbers, references), and sometimes something you already did ("done").
 Write ONE message of one to three sentences, at most {limit} characters, the way a colleague mentions something as they walk by.

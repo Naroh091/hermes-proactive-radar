@@ -920,8 +920,9 @@ def apply(
                 item_batch = "digest"
             elif item_batch == "silent" and operation == "check" and item.get("severity") in ("warning", "high") and not in_panel:
                 item_batch = "digest"  # a question the owner must answer (a hotel night short of the flight, 2026-11-07) is never silent
-            if high_check and operation != "check" and item_batch == "now" and needs_consent(config, task, item):
-                item_batch = "digest"  # the interruption carries the mistake alone; the other decisions ride the reminder
+            # The other decisions of the same plan travel with the interruption: they are one matter. Until 2026-12-12
+            # they rode the reminder, and the owner got «keep the 12:45 pick-up?» and, three minutes after answering,
+            # «do you have a van?» about the same order: «they are about the same thing, no follow-ups».
             timed = when is not None and when > now_dt  # a step for a chosen moment keeps its moment
             if (item_batch == "now" and not timed and not owner_followup and not correction and not high_check
                     and attention.reason != "protected_exception" and not item.get("protected")

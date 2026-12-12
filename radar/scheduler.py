@@ -29,6 +29,16 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _matter_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the composer is given for an immediate notice: every decision of the task that goes out with it, so the
+    message asks them together; the news rides with the first."""
+    decisions = entry.get("decisions") or ([entry["decision"]] if entry.get("decision") else [])
+    if not decisions:
+        return [{"task": entry["task"], "decision": None, "news": entry.get("news") or []}]
+    return [{"task": entry["task"], "decision": decision, "news": (entry.get("news") or []) if index == 0 else []}
+            for index, decision in enumerate(decisions)]
+
+
 def iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -219,7 +229,7 @@ class Scheduler:
                 interrupts = select_interrupts(self.store, self.config, now_dt)
                 for entry in interrupts:
                     entry["text"] = await compose(
-                        gate, items=[{"task": entry["task"], "decision": entry["decision"], "news": entry["news"]}], language=language,
+                        gate, items=_matter_items(entry), language=language,
                         mode="interrupt", template=False, subject_id=entry["task"]["id"], now=iso(now_dt),
                     )
             except Exception as exc:
@@ -365,7 +375,7 @@ class Scheduler:
                 for entry in interrupts:  # in prose, as the tick writes them; the classic layout when the model cannot
                     try:
                         entry["text"] = await compose(
-                            getattr(self.runtime, "gate", None), items=[{"task": entry["task"], "decision": entry["decision"], "news": entry["news"]}],
+                            getattr(self.runtime, "gate", None), items=_matter_items(entry),
                             language=self.config.get("owner", {}).get("language", "es"), mode="interrupt", template=False,
                             subject_id=entry["task"]["id"], now=iso(at),
                         )
