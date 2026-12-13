@@ -57,15 +57,27 @@ Nothing in this loop starts with you typing a prompt. It starts when something h
 
 Whatever the level, sending email always asks, and paying, booking, deploying and merging never run on their own.
 
-**It reaches you like a person would.** Radar opens the conversation; you do not have to check a dashboard. Alerts arrive on the platform you choose among those your Hermes gateway is connected to (Telegram, Discord, Slack, WhatsApp, Signal, Matrix and the rest), in two forms. An *interruption* is for what cannot wait: a security alert, a blocked payment, a deadline within hours, a probable booking mistake. Everything else becomes a *reminder*: one thing at a time, in a sentence or two of plain prose, spread over your waking hours, never a block of items. On Telegram the answers are buttons; on every other platform they are named on a line under the message and you reply to it in your own words ("yes", "later", "wait for their reply", "already done"), which works on Telegram too. Quiet hours, a daily cap and a per-task cool-down keep it from nagging, and what you close stays closed. Hermes Desktop shows the same tasks as a panel, where anything born in your own chats waits quietly until something new happens or a deadline approaches.
+**It reaches you like a person would.** Radar opens the conversation; you do not have to check a dashboard. Alerts arrive on the platform you choose among those your Hermes gateway is connected to (Telegram, Discord, Slack, WhatsApp, Signal, Matrix and the rest), in two forms. An *interruption* is for what cannot wait: a security alert, a blocked payment, a deadline within hours, a probable booking mistake. Everything else becomes a *reminder*: one thing at a time, in a sentence or two of plain prose, spread over your waking hours, never a block of items. On Telegram the answers are buttons; on every other platform they are named on a line under the message and you reply to it in your own words ("yes", "later", "wait for their reply", "already done"), which works on Telegram too. Quiet hours, a daily cap and a per-task cool-down keep it from nagging, and what you close stays closed. Hermes Desktop shows the same tasks in a scannable feed; opening one reveals its context and proposals. Anything born in your own chats waits quietly until something new happens or a deadline approaches.
 
 **It learns from your answers.** Muting a notice teaches Radar about that family of messages. Answering a question stores the answer as a fact, so it is not asked twice. Replying to something Radar thought was minor tells it you care about that sender.
 
 <p align="center">
-  <img src="assets/panel.png" alt="The Radar panel: a trip and a bug fix waiting for your call, a charge being checked, and open tasks drawn as a boarding pass, tickets, a receipt and a calendar page" width="860">
+  <img src="assets/panel.png" alt="Radar Tasks tab showing four sample tasks grouped by status" width="860">
 </p>
 
-<p align="center"><sub>The panel in Hermes Desktop and the web dashboard, with sample data. Each kind of task is drawn as the object it resembles, and what needs your call comes first.</sub></p>
+<p align="center"><sub>The Tasks tab in Hermes Desktop and the web dashboard, with sample data. Tasks are grouped by status, and what needs your call comes first.</sub></p>
+
+<p align="center">
+  <img src="assets/task-detail.png" alt="Radar task detail with summary, actions, and optional details" width="700">
+</p>
+
+<p align="center"><sub>Task details keep the summary and common actions visible; context, activity, and the message composer open when needed.</sub></p>
+
+<p align="center">
+  <img src="assets/rules.png" alt="Radar Attention rules tab with a searchable rule list and a full editor" width="860">
+</p>
+
+<p align="center"><sub>Each attention rule keeps its tags, title, and actions visible; expand or collapse its instructions as needed.</sub></p>
 
 ## Quick start
 

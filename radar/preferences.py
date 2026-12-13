@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-FIELDS = frozenset({"id", "dimension", "scope", "effect", "exceptions", "instruction", "origin", "status"})
+FIELDS = frozenset({"id", "title", "dimension", "scope", "effect", "exceptions", "instruction", "origin", "status"})
 DIMENSIONS = frozenset({"notification", "investigation", "response"})
 EFFECTS = frozenset({"silent", "digest", "notify", "prefer"})
 ORIGINS = frozenset({"explicit", "inferred", "imported"})
@@ -20,6 +20,10 @@ NAME_ONLY_EFFECTS = frozenset({"silent", "digest"})
 # What a model may write in a scope. ``subject_stem`` is left out: only the code writes it, from the subject of the
 # mail the owner muted, and a stem a model made up would be a rule that matches nothing.
 MODEL_SCOPE_FIELDS = tuple(field for field in SCOPE_FIELDS if field != "subject_stem")
+
+
+class DuplicatePreferenceError(ValueError):
+    """An attention rule already has the requested activity, behavior and scope."""
 
 
 def sender_address(sender: Any) -> str:
@@ -81,11 +85,13 @@ def subject_stem(subject: Any) -> str:
 
 
 def validate_preference(data: Any) -> dict[str, Any]:
-    if not isinstance(data, dict) or set(data) != FIELDS:
+    if not isinstance(data, dict) or set(data) not in (FIELDS, FIELDS - {"title"}):
         raise ValueError("preference fields must match the schema")
     for key in ("id", "instruction"):
         if not isinstance(data[key], str) or not data[key].strip():
             raise ValueError(f"{key} must be a non-empty string")
+    if not isinstance(data.get("title", ""), str) or len(data.get("title", "")) > 120:
+        raise ValueError("title must be a string of at most 120 characters")
     for key, allowed in (("dimension", DIMENSIONS), ("effect", EFFECTS), ("origin", ORIGINS), ("status", STATUSES)):
         if not isinstance(data[key], str) or data[key] not in allowed:
             raise ValueError(f"invalid {key}")
@@ -106,11 +112,13 @@ def validate_preference(data: Any) -> dict[str, Any]:
 def new_preference(
     preference_id: str, *, instruction: str, dimension: str = "notification", scope: dict[str, str] | None = None,
     effect: str = "silent", exceptions: tuple[str, ...] = (), origin: str = "explicit", status: str = "active",
+    title: str = "",
 ) -> dict[str, Any]:
     return validate_preference(
         {
             "id": preference_id, "dimension": dimension, "scope": dict(scope or {}), "effect": effect,
             "exceptions": list(exceptions), "instruction": instruction, "origin": origin, "status": status,
+            "title": title,
         }
     )
 

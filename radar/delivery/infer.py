@@ -85,9 +85,8 @@ def maybe_infer_sender(store: Any, *, sender: str, now_dt: datetime, threshold: 
             dimension="notification", scope=scope, effect="silent", origin="inferred", status="candidate",
         )
         now = _iso(now_dt)
-        history = store.preference_history(pid)
-        current = int(history[-1]["version"]) if history else 0
-        version = store.save_preference(data, expected_version=current, now=now, feedback_ref="inferred")
+        saved = store.upsert_preference(data, now=now, feedback_ref="inferred", create_only=True)
+        pid, version = saved["id"], saved["version"]
     except (ValueError, KeyError, RuntimeError) as exc:
         log.info("sender rule not inferred for %s: %s", sender, exc)
         return None
@@ -101,7 +100,7 @@ def maybe_infer_sender(store: Any, *, sender: str, now_dt: datetime, threshold: 
         )
     except Exception as exc:  # audit is a courtesy
         log.debug("candidate audit skipped: %s", exc)
-    return {**data, "version": version}
+    return saved
 
 
 def after_silence(store: Any, config: dict[str, Any], *, sender: str, now_dt: datetime) -> dict[str, Any] | None:

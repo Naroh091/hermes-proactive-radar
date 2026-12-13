@@ -30,6 +30,7 @@ from radar.delivery.notice import DRAFT_INLINE  # noqa: E402
 from radar.delivery.responses import OPEN_PROPOSAL, act_on_task, respond_to_proposal, review_detail  # noqa: E402
 from radar.jobs.service import start_or_wait  # noqa: E402
 from radar.models import TASK_TERMINAL  # noqa: E402
+from radar.preferences import DuplicatePreferenceError, new_preference  # noqa: E402
 from radar.patterns import describe as describe_pattern, dismiss as dismiss_pattern  # noqa: E402
 from radar.redact import redact  # noqa: E402
 from uuid import uuid4  # noqa: E402
@@ -162,7 +163,7 @@ def board() -> dict[str, Any]:
     patterns = [{**{k: p.get(k) for k in ("id", "kind", "name", "description", "status", "support", "confidence", "task_id", "automation_ref", "last_seen_at")},
                  "summary": describe_pattern(p, language), "evidence": p.get("evidence") or {}} for p in store.list_patterns(limit=50)]
     all_prefs = store.list_preferences()
-    _pref_view = lambda p: {**{k: p.get(k) for k in ("id", "dimension", "effect", "scope", "exceptions", "instruction", "origin", "version", "status")}, "summary": describe_preference(p, language)}
+    _pref_view = lambda p: {**{k: p.get(k) for k in ("id", "title", "dimension", "effect", "scope", "exceptions", "instruction", "origin", "version", "status")}, "summary": describe_preference(p, language)}
     preferences = [_pref_view(p) for p in all_prefs if p.get("status") == "active"]
     suggestions = [_pref_view(p) for p in all_prefs if p.get("status") == "candidate"]
     counts = store.status().get("counts", {})
@@ -338,6 +339,7 @@ def say(task_id: str, body: SayBody) -> dict[str, Any]:
 
 
 class PreferenceBody(BaseModel):
+    title: str = ""
     instruction: str
     effect: str
     dimension: str = "notification"
@@ -345,11 +347,15 @@ class PreferenceBody(BaseModel):
     exceptions: list[str] = []
 
 
+class PreferenceEditBody(PreferenceBody):
+    expected_version: int
+
+
 @router.get("/preferences")
 def preferences() -> dict[str, Any]:
     store, config = _open()
     language = str((config.get("owner") or {}).get("language") or "es")
-    return {"preferences": [{**{k: p.get(k) for k in ("id", "effect", "scope", "instruction", "version", "status")}, "summary": describe_preference(p, language)}
+    return {"preferences": [{**{k: p.get(k) for k in ("id", "title", "effect", "scope", "instruction", "version", "status")}, "summary": describe_preference(p, language)}
                             for p in store.list_preferences(active_only=True)]}
 
 
@@ -358,15 +364,55 @@ def add_preference(body: PreferenceBody) -> dict[str, Any]:
     store, config = _open()
     try:
         data = preference_from_fields(body.model_dump())
+        data["title"] = body.title.strip()
+        if len(data["title"]) > 120:
+            raise ValueError("title must be at most 120 characters")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     now_dt = _now()
-    record = store_preference(store, data, origin="explicit", now_dt=now_dt, feedback_ref="desktop")
+    try:
+        record = store_preference(store, data, origin="explicit", now_dt=now_dt, feedback_ref="desktop", create_only=True)
+    except DuplicatePreferenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if record.get("effect") == "silent" and (record.get("scope") or {}).get("sender") and (record.get("scope") or {}).get("subject_stem"):
         from radar.delivery.infer import after_silence
 
         after_silence(store, config, sender=str(record["scope"]["sender"]), now_dt=now_dt)
     return {"saved": record, "summary": describe_preference(record, str((config.get("owner") or {}).get("language") or "es"))}
+
+
+@router.put("/preferences/{preference_id}")
+def edit_preference(preference_id: str, body: PreferenceEditBody) -> dict[str, Any]:
+    """Revise an active rule in place, preserving its identity and version history."""
+    store, config = _open()
+    try:
+        data = preference_from_fields(body.model_dump())
+        data["title"] = body.title.strip()
+        if len(data["title"]) > 120:
+            raise ValueError("title must be at most 120 characters")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    history = store.preference_history(preference_id)
+    if not history or history[-1].get("status") != "active":
+        raise HTTPException(status_code=404, detail="active preference not found")
+    if "title" not in body.model_fields_set:
+        data["title"] = str(history[-1].get("title") or "")
+    if body.expected_version != history[-1]["version"]:
+        raise HTTPException(status_code=409, detail="preference changed; refresh and try again")
+    record = new_preference(preference_id, instruction=data["instruction"], dimension=data["dimension"],
+                            scope=data["scope"], effect=data["effect"], exceptions=tuple(data["exceptions"]), origin="explicit",
+                            title=data["title"])
+    try:
+        version = store.save_preference(record, expected_version=body.expected_version, now=_iso(_now()), feedback_ref="desktop",
+                                        reject_duplicate=True)
+    except DuplicatePreferenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        if "stale preference version" in str(exc):
+            raise HTTPException(status_code=409, detail="preference changed; refresh and try again") from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    saved = {**record, "version": version}
+    return {"saved": saved, "summary": describe_preference(saved, str((config.get("owner") or {}).get("language") or "es"))}
 
 
 @router.post("/preferences/{preference_id}/forget")
