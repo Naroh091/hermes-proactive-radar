@@ -5,6 +5,8 @@ import json
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from conftest import NOW, config
 
 from radar.jobs.runner import JobOutcome, JobRunner, build_argv, extract_final_json, parse_stream
@@ -370,6 +372,57 @@ def test_a_step_cut_short_is_named_and_told_to_the_owner_who_approved_it(store):
     [row] = [r for r in store.list_outbox(limit=10) if r.get("task_id") == "t9"]
     text = json.dumps(row["payload"], ensure_ascii=False)
     assert "No se pudo completar el paso que autorizaste" in text and "out of turns" in text and row["payload"]["urgent"] is True
+
+
+@pytest.mark.parametrize("broker_status", ["expired", "completed", "uncertain"])
+def test_browser_review_tracks_outcome_and_reoffers_only_confirmed_expiry(store, broker_status):
+    from conftest import active_config, verify_destination
+    from radar.jobs.mail_review import check_due_reviews
+    from radar.sources.base import iso
+
+    cfg = active_config(owner={"language": "en", "timezone": "America/New_York"})
+    verify_destination(store)
+    now, deadline = iso(NOW), iso(NOW + timedelta(minutes=15))
+    store.create_task(task_id="reply-review", kind="work_item", title="Reply to colleague", summary="",
+                      entities={}, expectations=[], checklist=[], now=now)
+    options = [{"id": "send", "label": "Send"}, {"id": "no", "label": "No"}]
+    store.create_task_proposal(proposal_id="first", task_id="reply-review", title="Send reply", reason_text="",
+                               action_class="external", operation_id="gmail.reply", params={}, options=options,
+                               urgency="normal", expires_at=deadline, fingerprint="reply-review", now=now, status="executing")
+    params = {"account": "me@example.test", "message_id": "ab12", "body": "See you Tuesday."}
+    store.create_job(job_id="review-job", task_id="reply-review", proposal_id="first", kind="native",
+                     prompt=json.dumps({"params": params}), action_class="external", now=now)
+    [job] = store.claim_queued_jobs(now, deadline, limit=1)
+    action_id = "a" * 64
+    link = "https://review.example.test/" + action_id
+    result = {"operation": "gmail.reply", "approval_pending": True, "refs": [link],
+              "review_action_id": action_id, "review_expires_at": deadline}
+    assert record_job_outcome(store, cfg, job=job, outcome=JobOutcome("unknown", result=result), now_dt=NOW)
+    [row] = [r for r in store.list_outbox(limit=10) if r.get("task_id") == "reply-review"]
+    assert "No email has been sent" in row["payload"]["text"]
+    assert link in row["payload"]["text"] and row["payload"]["urgent"] is True
+    assert store.get_job("review-job")["status"] == store.get_proposal("first")["status"] == "unknown"
+    assert store.get_task("reply-review")["status"] == "needs_user"
+    assert store.list_signals() == []
+
+    checks = []
+
+    def check(ident):
+        checks.append(ident)
+        return broker_status
+
+    rt = SimpleNamespace(store=store, config=cfg, write_provider=lambda *_a, **_k: SimpleNamespace(reply_review_status=check))
+    assert check_due_reviews(rt, NOW) == 0 and checks == []
+    after = NOW + timedelta(minutes=16)
+    assert check_due_reviews(rt, after) == 1 and checks == [action_id]
+    assert check_due_reviews(rt, after) == 0
+    assert store.get_job("review-job")["result"]["review_status"] == broker_status
+    if broker_status == "expired":
+        [retry] = store.list_proposals(task_id="reply-review", statuses=("pending",))
+        assert retry["params"] == {"ask": True, "draft": params["body"], "native": params}
+    else:
+        assert store.list_proposals(task_id="reply-review", statuses=("pending",)) == []
+    assert len(store.list_jobs(task_id="reply-review")) == 1  # a fresh proposal never starts a job by itself
 
 
 def test_a_finished_jobs_session_is_archived_through_the_host_and_never_blocks_the_outcome():

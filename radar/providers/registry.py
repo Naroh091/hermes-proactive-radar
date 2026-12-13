@@ -114,5 +114,15 @@ def build_mail_provider(call_mcp: Callable[..., Any] | None, source: dict[str, A
     if provider == "gmail_mcp":
         return GmailMcpProvider(call_mcp, server, allow_write=allow_write)
     if provider == "generic_mcp":
-        return GenericMcpMailProvider(call_mcp, server, source.get("mapping") or {})
+        mapping = source.get("mapping") or {}
+        if allow_write and isinstance(mapping.get("reply"), dict):
+            from .reviewed_mail import ReviewedGenericMcpMailProvider
+
+            if "reply_status" not in mapping and mapping["reply"].get("tool") == "gmail_reply":
+                # Keep existing Apollo mappings working. Other brokers can configure their status tool explicitly.
+                mapping = {**mapping, "reply_status": {
+                    "tool": "google_action_status", "args": {"action_id": "{action_id}"}, "parser": "json",
+                }}
+            return ReviewedGenericMcpMailProvider(call_mcp, server, mapping)
+        return GenericMcpMailProvider(call_mcp, server, mapping)
     raise ValueError(f"unknown mail provider {provider}")
