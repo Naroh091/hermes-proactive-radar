@@ -153,6 +153,23 @@ def test_resolve_reply_routes_to_the_referenced_proposal(store):
     assert later["outcome"] == "snoozed" and store.get_proposal(ids[0])["status"] == "snoozed"
 
 
+def test_words_about_a_decision_no_longer_open_are_heard_not_turned_away(store):
+    """2026-12-21: «number 1 was already answered» met a sentence about a question a later plan had retired unanswered,
+    and another that added to a button just pressed. Only a bare yes/no to what the owner settled gets that line."""
+    cfg = active_config()
+    ids = _seed(store, n=2)
+    verify_destination(store)
+    dispatch(store, cfg, NOW)
+    row = {**store.list_outbox()[0], "kind": "digest"}
+    reply = lambda note, index: resolve_reply(store, cfg, outbox_row=row, intent={"intent": "approve", "proposal_index": index}, actor="telegram:7", now_dt=NOW, note=note)  # noqa: E731
+    assert reply("1", 1)["outcome"] == "accepted"
+    assert reply("sí", 1)["outcome"] == "already_answered"  # a bare yes to what they did answer
+    assert reply("mejor la del día 12 por la mañana", 1)["outcome"] == "noted"  # a sentence is theirs to be heard
+    store.set_proposal_status(ids[1], "expired", "2026-10-19T10:05:00Z")  # a later plan retired it: nobody answered
+    assert reply("sí", 2)["outcome"] == "noted" and reply("lo asumo yo como propietario", 2)["outcome"] == "noted"
+    assert store.get_proposal(ids[1])["status"] == "expired"
+
+
 def test_numbers_point_at_what_was_shown_and_never_slide(store):
     cfg = active_config()
     ids = _seed(store, n=3)

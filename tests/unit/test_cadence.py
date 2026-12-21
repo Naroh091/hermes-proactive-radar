@@ -267,3 +267,36 @@ def test_a_task_that_owes_an_answer_gets_no_second_message_until_the_owner_answe
     assert [p["id"] for p in select_reminder(store, cfg, _local(19, 10))["decisions"]] == ["other"]
     store.respond_proposal("keep", decision="declined", response={"actor": "telegram:7", "channel": "telegram", "option": "no"}, now=iso(_local(19, 10, 5)))
     assert [p["id"] for p in select_reminder(store, cfg, _local(19, 10, 6))["decisions"]] == ["reset"]  # answered: it flows (and presses)
+
+
+def test_the_decisions_of_one_task_are_asked_together_and_nothing_follows_on_the_heels_of_an_answer(store):
+    """2026-12-12: «keep the 12:45 pick-up?» and, three minutes after the answer, «do you have a van?», both about one
+    order. The owner: they are about the same thing, no follow-ups."""
+    from radar.delivery.dispatch import MATTER_DECISIONS, select_interrupts
+    from radar.scheduler import _matter_items
+
+    cfg = _paced(reminder_gap_minutes=0, reminder_cooldown_hours=24)
+    verify_destination(store)
+    _decision(store, "slot", "Mantener la recogida a las 12:45", at="2026-10-18T06:00:00Z")
+    task_id = store.get_proposal("slot")["task_id"]
+    store.create_task_proposal(proposal_id="van", task_id=task_id, title="¿Tienes furgoneta para los 39 bultos?", reason_text="", action_class="read",
+                               operation_id="ask", params={}, options=[{"id": "si", "label": "Sí"}, {"id": "no", "label": "No"}], urgency="normal",
+                               expires_at="2026-10-30T10:00:00Z", fingerprint="van", now="2026-10-18T06:00:00Z", batch_key="digest")
+    _decision(store, "other", "Otra cosa", at="2026-10-18T07:00:00Z")
+    # One reminder carries both questions of the order, not one now and one when the first is answered.
+    chosen = select_reminder(store, cfg, _local(19, 10))
+    assert sorted(p["id"] for p in chosen["decisions"]) == ["slot", "van"] and len(chosen["decisions"]) == MATTER_DECISIONS
+    assert {item["task"]["id"] for item in chosen["items"]} == {task_id}
+    # An immediate notice does the same: the composer is given every decision of the task.
+    store.update_proposal("slot", now="2026-10-18T06:01:00Z", batch_key="now")
+    store.update_proposal("van", now="2026-10-18T06:01:00Z", batch_key="now")
+    [entry] = select_interrupts(store, cfg, _local(19, 10))
+    assert sorted(p["id"] for p in entry["decisions"]) == ["slot", "van"]
+    assert [item["decision"]["id"] for item in _matter_items(entry)] == [p["id"] for p in entry["decisions"]]
+    # And when a question does come later, it does not arrive on the heels of an answer about the same task.
+    store.update_proposal("van", now="2026-10-18T06:02:00Z", batch_key="digest")
+    store.respond_proposal("slot", decision="accepted", response={"actor": "telegram:7", "channel": "telegram", "option": "do"}, now=iso(_local(19, 10, 5)))
+    soon = select_reminder(store, cfg, _local(19, 10, 8))
+    assert soon is None or [p["id"] for p in soon["decisions"]] == ["other"]
+    later = select_reminder(store, cfg, _local(19, 10, 50))
+    assert later is not None and "van" in [p["id"] for p in later["decisions"]]

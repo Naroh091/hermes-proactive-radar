@@ -20,7 +20,7 @@ from .firewall import child_env as firewall_env
 
 log = logging.getLogger(__name__)
 
-_FINAL_JSON_KEYS = {"summary", "findings", "refs", "proposed_reply", "next_steps", "confidence", "effects"}
+_FINAL_JSON_KEYS = {"summary", "findings", "refs", "proposed_reply", "next_steps", "confidence", "effects", "needs_tools"}
 
 
 @dataclass

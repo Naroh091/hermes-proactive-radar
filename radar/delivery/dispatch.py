@@ -189,6 +189,13 @@ def select_reminder(store: Any, config: dict[str, Any], now_dt: datetime) -> dic
     for task, items in _group_by_task(store, pending):
         if _hold_for_cooldown(task["id"], reminded, answered, now_dt, cooldown) or _owes_answer(task["id"], owed, answered):
             continue  # reminded within the cooldown, or a question of this task still unanswered: one notice per task, decision or news
+        spoke = answered.get(task["id"])
+        if spoke is not None and timedelta(0) <= now_dt - spoke < timedelta(minutes=AFTER_ANSWER_MINUTES):
+            # They have just answered about this task: no reminder on its heels (what their answer leads to interrupts
+            # on its own). Only what cannot wait half an hour still goes.
+            items = [p for p in items if p.get("urgency") == "high"]
+            if not items:
+                continue
         for proposal in items:
             if needs_consent(config, task, proposal):
                 decisions.append((task, proposal))
@@ -221,6 +228,12 @@ def select_reminder(store: Any, config: dict[str, Any], now_dt: datetime) -> dic
         news.sort(key=lambda pair: _rank_key(*pair))
     count = max(1, int(notifications.get("reminder_items", 1) or 1))
     chosen = decisions[:count] if decisions_due else []
+    if chosen:
+        # One matter, one message: the other decisions waiting on the same task are asked with it, not one by one as
+        # each is answered (the owner, 2026-12-12: «they are about the same thing, no follow-ups»).
+        first = chosen[0][0]["id"]
+        siblings = [pair for pair in decisions if pair[0]["id"] == first and pair not in chosen]
+        chosen = (chosen + siblings)[:max(count, MATTER_DECISIONS)]
     if chosen:
         chosen_news = [pair for pair in news if pair[0]["id"] == chosen[0][0]["id"]][:1]
         items = [{"task": task, "decision": proposal, "news": [n for t_, n in chosen_news if t_["id"] == task["id"]],
@@ -335,8 +348,9 @@ def select_interrupts(store: Any, config: dict[str, Any], now_dt: datetime) -> l
         steps = [p for p in items if p.get("operation_id") not in ("inform", "check", "ask") and needs_consent(config, task, p)]
         asks = [p for p in items if p.get("operation_id") == "inform" and (p.get("params") or {}).get("ask")]
         news = [p for p in items if p.get("operation_id") == "inform" and not (p.get("params") or {}).get("ask")]
-        out.append({"task": task, "items": items, "decision": next(iter(questions + steps + asks), None), "news": news,
-                    "settled": settled_questions(store, task["id"])})
+        decisions = questions + steps + asks
+        out.append({"task": task, "items": items, "decision": next(iter(decisions), None), "decisions": decisions[:MATTER_DECISIONS],
+                    "news": news, "settled": settled_questions(store, task["id"])})
     return out
 
 
@@ -387,6 +401,9 @@ def dispatch(store: Any, config: dict[str, Any], now_dt: datetime, *, reminder: 
                                    now_dt=now_dt, config=config)
         payload["urgent"] = any(_urgent(p) for p in items)
         payload["protected"] = any((p.get("params") or {}).get("protected") for p in items)
+        spoke = max((str((p.get("params") or {}).get("owner_at") or "") for p in items), default="")
+        if spoke:
+            payload["owner_at"] = spoke  # an answer to what the owner just said: it reaches them while they are there
         if all((p.get("params") or {}).get("own_doing") for p in items):
             payload["own_doing"] = True  # raised by Radar's own review or step in a chat task: it waits for the morning
         due = _earliest_deadline(task, items, config)
@@ -527,6 +544,13 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
                                context=thread_context(store, task["id"], config, now_dt=now_dt), now_dt=now_dt, config=config)
     payload["urgent"] = not done
     payload["exempt"] = True
+    if meta.get("proposal_id"):
+        try:
+            approved = store.get_proposal(meta["proposal_id"])
+            if not (approved.get("response") or {}).get("auto"):
+                payload["owner_at"] = str(approved.get("responded_at") or "")  # approved minutes ago: they are waiting to hear
+        except KeyError:
+            pass
     if task.get("kind") == "work_item" and status == "succeeded" and (meta.get("findings") or meta.get("effects")):
         document = report_document(store, task, language=language, now_dt=now_dt)
         if document:
@@ -540,11 +564,37 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
     return bool(created.get("created"))
 
 
+def notify_answer_outcome(store: Any, config: dict[str, Any], *, task: dict[str, Any], signal: dict[str, Any], message: str, now_dt: datetime) -> bool:
+    """Tell the owner what was done with what they said, once the plan made from their words is applied and leaves
+    nothing else to put in front of them. On 2026-12-11 «ignore it», «I'll probably leave the project» and «ignore
+    everything about that project» each closed a task a minute later without a word: they asked what was supposed to
+    happen next. The plan's own sentence when it wrote one; otherwise what became of the task. Outside the daily cap."""
+    if config.get("mode") != "active" or not config.get("notifications", {}).get("enabled") or not _destination_ok(store):
+        return False
+    language = config.get("owner", {}).get("language", "es")
+    prose = " ".join(str(message or "").split())
+    if not prose:
+        closed = task.get("status") in TASK_TERMINAL
+        prose = t(language, "answer_outcome_closed" if closed else "answer_outcome_kept", title=task.get("title") or "")
+    payload = build_interrupt(task, [], prose, language=language, now_dt=now_dt, config=config)
+    if task.get("status") in TASK_TERMINAL:
+        payload["buttons"] = []  # nothing left to press on a task that is closed
+    payload["exempt"] = True
+    payload["answer_outcome"] = signal.get("id")
+    payload["owner_at"] = str(signal.get("occurred_at") or iso(now_dt))
+    created = store.enqueue_notification(
+        outbox_id=str(uuid4()), destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
+        notification_key=f"answered:{signal.get('id')}", payload=payload, now=iso(now_dt), task_id=task["id"], kind="notice",
+    )
+    return bool(created.get("created"))
+
+
 def failure_key(job_id: Any) -> str:
     return f"jobfailed:{job_id}"
 
 
-def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime) -> str | None:
+def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any], status: str, summary: str, now_dt: datetime,
+                       offer: dict[str, Any] | None = None, tools: list[str] | None = None) -> str | None:
     """A step the owner ordered did not do its work: they are told the moment it ends, before any plan is made of it.
 
     The owner's rule (2026-12-11): «when a step fails you must tell me at once, when the failure happens». Until then
@@ -563,10 +613,17 @@ def notify_step_failed(store: Any, config: dict[str, Any], *, job: dict[str, Any
     language = config.get("owner", {}).get("language", "es")
     lead = t(language, "step_unverified" if status == "unknown" else "step_not_done", title=proposal.get("title", ""))
     said = " ".join(str(summary or "").split())[:600]
-    payload = build_interrupt(task, [], f"⚠️ {lead} {said}".strip(), language=language, now_dt=now_dt, config=config)
+    if tools:
+        # The approval did not cover the connector the step needed: said in plain words, with the way out on a button.
+        from ..jobs.firewall import tool_label
+
+        said = f"{said} {t(language, 'step_needs_tool', tools=', '.join(dict.fromkeys(tool_label(tool) for tool in tools)))}".strip()
+    payload = build_interrupt(task, [offer] if offer else [], f"⚠️ {lead} {said}".strip(), language=language, now_dt=now_dt, config=config)
     payload["urgent"] = True
     payload["exempt"] = True
     payload["job_failed"] = job["id"]
+    if not (proposal.get("response") or {}).get("auto"):
+        payload["owner_at"] = str(proposal.get("responded_at") or "")  # they approved it just now and are waiting to hear
     outbox_id = str(uuid4())
     created = store.enqueue_notification(
         outbox_id=outbox_id, destination_id=DESTINATION_ID, followup_id=None, proposal_id=None,
@@ -601,6 +658,8 @@ def notify_unfulfilled(store: Any, config: dict[str, Any], *, task: dict[str, An
 
 
 RESEND_EVERY_MINUTES = 30
+MATTER_DECISIONS = 2  # how many decisions of one task one message may carry (what the composer writes into one message)
+AFTER_ANSWER_MINUTES = 30  # after the owner answers about a task, how long a reminder about that task waits
 
 
 def resend_decision(store: Any, config: dict[str, Any], *, proposal: dict[str, Any], now_dt: datetime) -> bool:

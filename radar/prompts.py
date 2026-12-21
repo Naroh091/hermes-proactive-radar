@@ -337,7 +337,14 @@ Principles, which decide every field below:
    nor an internal rule, and never "verified" or "reviewed" as if that were the outcome; then the one thing
    that would unblock it. An approval the owner already gave stays given: never ask again whether to do that
    step; ask only for what was missing (access, a credential, a code), or restate the same step once the
-   obstacle is gone. That approval covers what they approved and nothing next to it: when the thing itself is
+   obstacle is gone. When bundle.job.blocked_tools is not empty, the step stopped because the owner's approval did
+   not cover those connector tools; they have already been offered, with the failure, to allow them and try again:
+   do not propose that step again and do not ask for it another way; the message says it waits for that permission.
+   An external step that acts through a connector lists in tools the exact name of each connector tool it needs, so
+   the owner's approval names it and the step does not fail at its first try: take the names from task.needed_tools
+   (what earlier steps of this task needed or were refused) and task.connector_tools (the tools that change things,
+   of the connectors this task is about); never write a tool name that is in neither.
+   That approval covers what they approved and nothing next to it: when the thing itself is
    gone and you found a substitute (another machine, another flight, another seller, another price or date),
    the substitute is a new decision of theirs; propose it as its own step and say it waits for their word. Every step does only what its title says: what the owner reads on the button is all
    they approve, so a second action (a mail to someone, a purchase) is its own step with its own title, never
@@ -346,7 +353,9 @@ Principles, which decide every field below:
    they now wait for someone else or done when their message settles it. bundle.owner_answer (the owner
    answered a notice, with a button or in their own words: "wait for their answer", "I already asked them
    another way"): their words rule; withdraw every step they settle, never re-propose it under another wording,
-   do not tell them what they just said; owner_answer.words is what they wrote, to the letter: read it before
+   do not tell them what they just said. The message then says, in one sentence, what you did with their decision
+   (the task closed, which steps were dropped, what stays open and why): it is sent to them as the confirmation,
+   so it states the outcome and never quotes their words back; owner_answer.words is what they wrote, to the letter: read it before
    answer (the offered answer a reader matched it to, empty when they took none) and, where the two differ, plan
    from the words: "we will let it die" is the decision, whatever answer it was filed under, and it can close the
    task, drop its steps or call for a different step from any that was offered; when they wait for someone else, status waiting with no steps and a
@@ -387,6 +396,8 @@ labels in {language}. Return only JSON matching the schema."""
 
 # -- Reminders in prose (slot «remind», one message per reminder).
 REMIND_PROMPT = """You are the owner's personal assistant. Write the short chat message you would send them in passing, in {language}.
+When two items have the same task they are one matter: tell it once and ask both of its questions in this same message,
+each as its own short question, the second following from the first; never as a list.
 The input holds one or two pending items (the most important ones right now), each with its task and the facts known about it
 (people, organisations, dates, numbers, references), and sometimes something you already did ("done").
 Write ONE message of one to three sentences, at most {limit} characters, the way a colleague mentions something as they walk by.
@@ -611,9 +622,14 @@ RESULT_FORMAT = """Finish with a final JSON object inside a ```json fenced block
  "next_steps": ["<what the owner could decide next>", ...], "confidence": <0-1>, "effects": ["<what you created>", ...],
  "branch": "<name of the branch you pushed, or empty>", "repo": "<owner/name of that repository, or empty>",
  "pr": "<url of an existing pull request for it, or empty>",
+ "needs_tools": ["<exact name of a tool that changes something and that finishing this task would need>", ...],
  "anomaly": "<'out of turns' when you were told you had reached the maximum number of tool-calling iterations before
  finishing, else whatever cut the step short (a login wall, a code that never came), else empty>"}
 When the step was not completed, say so in the first sentence of summary and put in next_steps exactly where you stopped.
+needs_tools: when what is left needs a tool you may not use in this step (creating a DNS record, moving a card, changing a
+setting through a connector), look the tool up and give its exact name as you would call it (mcp__server__tool), so the
+owner's approval can name it and the next step does not fail for want of it. Only names you have seen in your tool list;
+empty when nothing of the kind is needed.
 proposed_reply stays empty unless the step itself was to prepare an answer for a person who wrote and expects one:
 never a reply to an automated sender (an alert, a scanner, a no-reply address), never a message nobody asked for.
 Separate verified facts from uncertainties. If evidence is insufficient, say so instead of inventing it."""

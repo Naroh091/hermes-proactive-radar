@@ -77,7 +77,7 @@ def _synthetic_extract_from_job(signal: dict[str, Any], task: dict[str, Any]) ->
         "entities": {}, "expectations": [], "facts_learned": [], "proposed_reply": meta.get("proposed_reply", ""),
         "keep_full_content": False, "needs_thread": False,
         "job": {"status": meta.get("status"), "step": " ".join(str(signal.get("title") or "").split("] ", 1)[-1].split()),
-                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""),
+                "fell_short": fell_short(signal), "anomaly": meta.get("anomaly", ""), "blocked_tools": list(meta.get("blocked_tools") or []),
                 "findings": meta.get("findings", []), "refs": meta.get("refs", []),
                 "next_steps": meta.get("next_steps", []), "effects": meta.get("effects", []),
                 "branch": meta.get("branch", ""), "repo": meta.get("repo", ""), "pr": meta.get("pr", ""), "base": meta.get("base", "")},
@@ -323,6 +323,13 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
         )
         summary["result"] = "task_closed"
         return summary
+    if existing_task is not None and any(s.get("kind") == "user_reply" for s in signals):
+        # The owner has just spoken about this task again: the «later» they gave its steps is over. On 2026-12-12
+        # «retry» to a failure left the step asleep until morning, under a message that said it was being retried.
+        try:
+            store.wake_task_proposals(existing_task["id"], now)
+        except Exception as exc:
+            log.debug("steps of task %s not woken: %s", existing_task["id"], exc)
     session_tasks = store.tasks_for_sessions(thread_sessions, statuses=correlate.OPEN_STATUSES) if session_id else []
     if existing_task is None:
         kept, ignored = triage_bundle(signals, preferences, config, bound=bool(session_tasks))
@@ -446,6 +453,7 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
         now_dt=now_dt, preferences=preferences, existing_task=existing_task, owner_followup=owner_followup, recall=summary.get("recall"),
         owner_bundle=_owner_bundle(kept), owner_ordered=_ordered_now(store, kept),
         owner_answered=any(s.get("kind") == "user_reply" for s in kept),
+        owner_at=max((str(s.get("occurred_at") or "") for s in kept if s.get("kind") == "user_reply"), default=""),
         trigger="job_result" if existing_task is not None and all(s.get("kind") in ("job_result", "cron_result") for s in kept) else "",
     )
     if existing_task is not None:
@@ -459,6 +467,23 @@ async def process_bundle(rt: Any, bundle: dict[str, Any], now_dt: datetime) -> d
 
         summary["result_notice"] = notify_job_result(store, config, task_id=existing_task["id"], signal=kept[-1], now_dt=now_dt,
                                                      message=str((planned or {}).get("message") or ""))
+    spoken = next((s for s in kept if s.get("kind") == "user_reply" and ((s.get("meta") or {}).get("free_text") or (s.get("meta") or {}).get("words"))), None)
+    waiting = []
+    if existing_task is not None and spoken is not None:
+        from ..trust import decision_like
+
+        waiting = [p for p in store.list_proposals(statuses=("pending", "sent"), task_id=existing_task["id"], limit=10)
+                   if p.get("batch_key") != "auto" and decision_like(p)]
+    if existing_task is not None and spoken is not None and not result.proposals and not waiting and not owner_followup:
+        # The owner said something in their own words and the plan leaves nothing to put in front of them: they are
+        # told what was done with it. (When the plan does leave a decision, that decision is their answer.)
+        from ..delivery.dispatch import notify_answer_outcome
+
+        try:
+            summary["answer_outcome"] = notify_answer_outcome(store, config, task=store.get_task(existing_task["id"]), signal=spoken,
+                                                              message=str((planned or {}).get("message") or ""), now_dt=now_dt)
+        except Exception as exc:
+            log.warning("outcome of the owner's answer on task %s not told: %s", existing_task["id"], exc)
     if existing_task is not None:
         for signal in kept:
             try:
@@ -524,6 +549,14 @@ def task_context(store: Any, task: dict[str, Any]) -> dict[str, Any]:
         if p.get("status") == "declined" and not (p.get("response") or {}).get("auto") and not (p.get("response") or {}).get("task_action")
         and not (p.get("response") or {}).get("ack")
     ][:10]
+    try:
+        from ..jobs.catalogue import changing_tools_for, connector_tools, task_needed_tools, task_text
+
+        catalogue = connector_tools()
+        task["needed_tools"] = task_needed_tools(store, task["id"], catalogue)
+        task["connector_tools"] = changing_tools_for(task_text(store, task, history), catalogue)
+    except Exception:
+        task["needed_tools"], task["connector_tools"] = [], {}
     task["unanswered_by_owner"] = [
         p.get("title") for p in history
         if p.get("status") == "expired" and (p.get("params") or {}).get("expired_reason") == "unanswered"

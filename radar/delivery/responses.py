@@ -12,6 +12,7 @@ from ..models import TASK_TERMINAL, canonical_hash
 from ..trust import AGENT_CHANNELS, owner_only
 from .cadence import next_delivery, paced
 from .context import thread_context
+from .feedback import trivial
 from .snooze import SNOOZE_HOURS, deadline_of, snooze_until  # noqa: F401  (snooze_until is this module's historical name for it)
 
 OPEN_PROPOSAL = ("pending", "sent", "snoozed")
@@ -591,7 +592,13 @@ def resolve_reply(
             return {"outcome": "unknown_number", "text": t(language, "reply_unknown_number", n=index, count=len(proposal_ids))}
         target = proposal_ids[index - 1]
         if not _is_open(store, target):
-            return {"outcome": "already_answered", "text": t(language, "reply_already_answered", n=index, title=_title(store, target))}
+            if (not note.strip() or trivial(note)) and _owner_answered(store, target):
+                return {"outcome": "already_answered", "text": t(language, "reply_already_answered", n=index, title=_title(store, target))}
+            # A sentence about a decision that is no longer open is still the owner speaking about the task: it is
+            # heard, never turned away. On 2026-12-21 two written replies got «number 1 was already answered» and were
+            # dropped: one to a question a later plan had retired without any answer, one adding to a button just
+            # pressed. The model numbers the only decision a message carries, so the number proved nothing.
+            return {"outcome": "noted", "text": t(language, "reply_ack_noted")}
     elif index:
         # A question or an order about a decision, answered or not («did you cancel the hotel?»): the agent answers it
         # with the task in front of it. On 2026-11-08 that question got «number 1 was already answered» instead.
@@ -671,6 +678,16 @@ def _task_of(store: Any, proposal_id: str) -> str | None:
         return store.get_proposal(proposal_id).get("task_id")
     except KeyError:
         return None
+
+
+def _owner_answered(store: Any, proposal_id: str) -> bool:
+    """Whether the owner settled this decision themselves; one a plan retired, or a step Radar ran on its own, was not."""
+    try:
+        proposal = store.get_proposal(proposal_id)
+    except KeyError:
+        return False
+    response = proposal.get("response") or {}
+    return bool(proposal.get("responded_at")) and isinstance(response, dict) and not response.get("auto")
 
 
 def _is_open(store: Any, proposal_id: str) -> bool:

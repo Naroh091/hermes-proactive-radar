@@ -459,6 +459,88 @@ def test_the_approval_the_owners_words_lead_to_is_asked_for_at_once_on_a_task_th
     assert "the substitute is a new decision of theirs" in said
 
 
+def test_the_owner_is_told_what_was_done_with_what_they_said(store):
+    """2026-12-11: «ignore everything about that project, I am leaving it» closed the task a minute later, in silence,
+    as two other answers had that day. The owner asked why there was no answer."""
+    from conftest import verify_destination
+
+    from radar.delivery.responses import record_owner_words
+
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    silent = {"disposition": "silent", "reason": "x", "urgency": "whenever", "importance": "low"}
+    closed = {**plan_answer()["task"], "status": "abandoned"}
+
+    def answer(task_id, words, plan, minutes):
+        store.create_task(task_id=task_id, kind="work_item", title=f"Despliegue {task_id}", summary="", entities={}, expectations=[], checklist=[], now=now)
+        notice = {"id": f"o-{task_id}", "task_id": task_id, "payload": {"task_id": task_id, "proposal_ids": [], "text": "¿Redespliego?"}}
+        at = NOW + timedelta(minutes=minutes)
+        assert record_owner_words(store, outbox_row=notice, text=words, actor="telegram:7", channel="telegram", now_dt=at)
+        rt = _runtime(store, cfg, FakeLlm({"radar.plan": [plan]}))
+        bundle = next(b for b in store.claim_signal_bundles(_iso(at), _iso(at + timedelta(minutes=10)), 5) if b["group_key"] == f"task:{task_id}")
+        return asyncio.run(process_bundle(rt, bundle, at))
+
+    told = answer("t1", "ignóralo todo, me bajo del proyecto", plan_answer(task_match={"decision": "completes", "task_id": "t1", "why": "answer"}, task=closed,
+                                                                           proposals=[], notify=silent, message="Archivo el despliegue: no reconstruyo ni redespliego nada."), 5)
+    assert told["answer_outcome"] is True
+    notice = next(row for row in store.list_outbox(limit=10) if (row.get("payload") or {}).get("answer_outcome"))
+    assert notice["payload"]["text"] == "Archivo el despliegue: no reconstruyo ni redespliego nada." and notice["payload"]["exempt"] is True
+    assert notice["payload"]["buttons"] == [] and store.get_task("t1")["status"] == "abandoned"
+    # A plan that wrote nothing still says what became of the task.
+    assert answer("t2", "ignóralo", plan_answer(task_match={"decision": "completes", "task_id": "t2", "why": "answer"}, task=closed, proposals=[], notify=silent, message=""), 20)["answer_outcome"] is True
+    texts = [row["payload"]["text"] for row in store.list_outbox(limit=10) if (row.get("payload") or {}).get("answer_outcome")]
+    assert any("cierro «Despliegue t2»" in text for text in texts)
+    # When the plan leaves a decision in front of them, that decision is the answer: no second message.
+    step = {"title": "Borrar el entorno de pruebas", "rationale": "", "action_class": "external", "operation": "web.act", "when": "", "urgency": "normal",
+            "options": [{"id": "do", "label": "Borrar"}, {"id": "no", "label": "No borrar"}]}
+    left = answer("t3", "vale, pero borra también el entorno de pruebas", plan_answer(task_match={"decision": "advances", "task_id": "t3", "why": "answer"}, proposals=[step], notify=silent, message="Te pido permiso para borrarlo."), 40)
+    assert "answer_outcome" not in left
+    assert "what you did with their decision" in " ".join(reason.PLAN_PROMPT.split())
+
+
+def test_the_owners_word_lifts_their_own_later_and_the_answer_reaches_them_at_night(store):
+    """2026-12-12, 01:25: the owner had put a task off until morning, then answered «retry» to its failure. The step
+    stayed asleep, the message said it was being retried, and that message was held until 08:00 by the quiet hours."""
+    from types import SimpleNamespace
+
+    from conftest import verify_destination
+
+    from radar.delivery.dispatch import dispatch
+    from radar.delivery.responses import act_on_task, record_owner_words
+    from radar.scheduler import OWNER_HERE_MINUTES, Scheduler
+    from radar.transports import TransportRegistry
+
+    cfg = active_config()
+    verify_destination(store)
+    now = "2026-10-19T10:00:00Z"
+    store.create_task(task_id="t1", kind="work_item", title="Migración DNS", summary="", entities={}, expectations=[], checklist=[], now=now)
+    step = {"title": "Recrear el registro A", "rationale": "", "action_class": "external", "operation": "web.act", "when": "", "urgency": "normal",
+            "options": [{"id": "recrear", "label": "Recrear"}, {"id": "no", "label": "No recrear"}]}
+    store.create_task_proposal(proposal_id="p1", task_id="t1", title=step["title"], reason_text="", action_class="external", operation_id="web.act", params={},
+                               options=step["options"], urgency="normal", expires_at="2026-10-22T10:00:00Z", fingerprint="p1", now=now, batch_key="now")
+    assert act_on_task(store, cfg, task_id="t1", action="later", actor="telegram:7", now_dt=NOW)["outcome"] == "snoozed"
+    assert store.get_proposal("p1")["status"] == "snoozed"
+    at = NOW + timedelta(minutes=10)
+    notice = {"id": "o1", "task_id": "t1", "payload": {"task_id": "t1", "proposal_ids": [], "text": "No he podido hacerlo."}}
+    assert record_owner_words(store, outbox_row=notice, text="reintenta", actor="telegram:7", channel="telegram", now_dt=at)
+    silent = {"disposition": "silent", "reason": "x", "urgency": "today", "importance": "high"}
+    plan = plan_answer(task_match={"decision": "advances", "task_id": "t1", "why": "answer"}, proposals=[step], notify=silent, message="Reintento el registro y te aviso.")
+    rt = _runtime(store, cfg, FakeLlm({"radar.plan": [plan]}))
+    outcome = asyncio.run(process_bundle(rt, store.claim_signal_bundles(_iso(at), _iso(at + timedelta(minutes=10)), 5)[0], at))
+    woken = store.get_proposal("p1")
+    assert woken["status"] == "pending" and woken["batch_key"] == "now" and woken["params"]["owner_at"] == _iso(at)
+    assert "answer_outcome" not in outcome  # the step waits for their yes: nothing says it is being done
+    assert dispatch(store, cfg, at)["notices"] == 1
+    payload = store.list_outbox(limit=5)[0]["payload"]
+    assert payload["owner_at"] == _iso(at)
+    # While they are there the answer crosses the quiet hours; a notice long after their word does not.
+    scheduler = Scheduler(store, cfg, worker_id="w", transports=TransportRegistry(), clock=lambda: at, runtime=SimpleNamespace(paused=False, gate=None))
+    assert scheduler._crosses_quiet(payload, at + timedelta(minutes=2)) is True
+    assert scheduler._crosses_quiet(payload, at + timedelta(minutes=OWNER_HERE_MINUTES + 5)) is False
+    assert scheduler._crosses_quiet({k: v for k, v in payload.items() if k != "owner_at"}, at + timedelta(minutes=2)) is False
+
+
 def test_a_step_radar_chose_by_itself_still_follows_the_plan(store):
     from radar.jobs.runner import JobOutcome
     from radar.jobs.service import enqueue_job_for_proposal, record_job_outcome

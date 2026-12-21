@@ -369,12 +369,35 @@ async def handle_text_reply(rt: Any, event: Any) -> dict[str, Any] | None:
     if hand_over:
         return to_agent(rt, row, text)
     ack = str(result.get("text") or "")
-    if ack and rt.transports.available(home):
+    sent = ""
+    if not ack:
+        sent = "nothing_to_say"
+    elif not rt.transports.available(home):
+        sent = "no_transport"
+        log.warning("reply ack not sent: no %s transport registered", home)
+    else:
         try:
             await rt.transports.send(home, rt.store.destination("configured:primary"), {"text": ack, "parse_mode": None})
+            sent = "sent"
         except Exception as exc:
-            log.debug("reply ack not sent: %s", exc)
+            sent = "failed"
+            log.warning("reply ack not sent: %s: %s", type(exc).__name__, exc)
+    _record_ack(rt, row, result, sent, len(ack))
     return {"action": "skip", "reason": f"radar reply handled: {result.get('outcome')}"}
+
+
+def _record_ack(rt: Any, row: dict[str, Any], result: dict[str, Any], sent: str, chars: int) -> None:
+    """What was answered back to a written reply, and whether it left: the acknowledgement goes straight to the
+    transport and left no trace, so on 2026-12-11 nobody could tell why the owner got none."""
+    try:
+        task_id = str(row.get("task_id") or (row.get("payload") or {}).get("task_id") or "")
+        rt.store.add_audit(
+            audit_id=str(uuid4()), event_type="owner_response", subject_type="task" if task_id else "outbox",
+            subject_id=task_id or str(row.get("id") or ""), correlation_id=str(row.get("id") or "") or None, actor_kind="scheduler",
+            decision_code="ack_" + sent, metadata={"outcome": str(result.get("outcome") or ""), "chars": int(chars)}, now=iso_now(rt),
+        )
+    except Exception as exc:
+        log.debug("reply ack not recorded: %s", exc)
 
 
 def to_agent(rt: Any, row: dict[str, Any], text: str) -> dict[str, Any] | None:

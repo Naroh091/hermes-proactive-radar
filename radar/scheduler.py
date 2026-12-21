@@ -20,12 +20,23 @@ SUPPORTED_SOURCE_KINDS = ("http_status", "gmail", "calendar", "github")
 WATCH_RENEWAL_HOURS = 24
 HOLD_MINUTES = 10  # a message about a thread that just moved waits for the re-plan
 FRESH_INTERVAL = timedelta(minutes=3)  # how often one task's thread is re-read before a message
+OWNER_HERE_MINUTES = 30  # how long after the owner's own word an answer to it may cross quiet hours
 PARALLEL_BUNDLES = 3  # bundles worked on at once: enough to clear a queue, few enough for the provider's rate limits
 OPEN_FOR_DELIVERY = ("pending", "sent", "snoozed", "waiting", "accepted", "executing")
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _matter_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the composer is given for an immediate notice: every decision of the task that goes out with it, so the
+    message asks them together; the news rides with the first."""
+    decisions = entry.get("decisions") or ([entry["decision"]] if entry.get("decision") else [])
+    if not decisions:
+        return [{"task": entry["task"], "decision": None, "news": entry.get("news") or []}]
+    return [{"task": entry["task"], "decision": decision, "news": (entry.get("news") or []) if index == 0 else []}
+            for index, decision in enumerate(decisions)]
 
 
 def iso(value: datetime) -> str:
@@ -218,7 +229,7 @@ class Scheduler:
                 interrupts = select_interrupts(self.store, self.config, now_dt)
                 for entry in interrupts:
                     entry["text"] = await compose(
-                        gate, items=[{"task": entry["task"], "decision": entry["decision"], "news": entry["news"]}], language=language,
+                        gate, items=_matter_items(entry), language=language,
                         mode="interrupt", template=False, subject_id=entry["task"]["id"], now=iso(now_dt),
                     )
             except Exception as exc:
@@ -364,7 +375,7 @@ class Scheduler:
                 for entry in interrupts:  # in prose, as the tick writes them; the classic layout when the model cannot
                     try:
                         entry["text"] = await compose(
-                            getattr(self.runtime, "gate", None), items=[{"task": entry["task"], "decision": entry["decision"], "news": entry["news"]}],
+                            getattr(self.runtime, "gate", None), items=_matter_items(entry),
                             language=self.config.get("owner", {}).get("language", "es"), mode="interrupt", template=False,
                             subject_id=entry["task"]["id"], now=iso(at),
                         )
@@ -618,6 +629,11 @@ class Scheduler:
         from .delivery.cadence import LEAD_MINUTES, parse_moment
 
         if payload.get("protected") or payload.get("forced"):  # a security flag, or the owner's own «send it now»
+            return True
+        spoke = parse_moment(payload.get("owner_at"))
+        if spoke is not None and timedelta(0) <= now_dt - spoke <= timedelta(minutes=OWNER_HERE_MINUTES):
+            # The owner wrote or pressed a button minutes ago: they are awake and this answers them. On 2026-12-12 at
+            # 01:25 «retry» was answered with a message held until 08:00.
             return True
         if not payload.get("urgent") or payload.get("own_doing"):
             # What Radar itself raised in a task the owner worked through in a chat never wakes them: on 2026-11-10

@@ -56,12 +56,13 @@ CALENDAR = {"title": "Bloquear calendario 21-22 nov en Gijón", "rationale": "",
             "urgency": "normal", "options": [{"id": "do", "label": "Bloquear calendario"}, {"id": "no", "label": "No bloquear"}]}
 
 
-def test_the_interruption_for_a_mistake_carries_the_check_alone(store):
-    """On 2026-11-07 the interrupt about the 200 km rental also carried «block the calendar»: two decisions in one
-    urgent message. The other decisions ride the reminder."""
+def test_the_other_decisions_of_the_same_matter_travel_with_the_interruption(store):
+    """From 2026-11-07 the interrupt for a mistake carried the check alone and the plan's other decisions rode the
+    reminder. On 2026-12-12 that gave the owner «keep the pick-up at 12:45?» and, three minutes after answering, «do
+    you have a van?» about the same order; they asked for one message per matter."""
     result = _apply(store, _plan(checks=[MISTAKE], proposals=[LOOKUP, CALENDAR]))
     batches = {p["operation_id"]: p["batch_key"] for p in store.list_proposals(task_id=result.task_id)}
-    assert batches == {"check": "now", "web.read": "auto", "calendar.create": "digest"}
+    assert batches == {"check": "now", "web.read": "auto", "calendar.create": "now"}
 
 
 def test_a_delivery_during_a_trip_is_a_check_in_both_orders():

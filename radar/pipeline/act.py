@@ -512,11 +512,31 @@ def forget_draft(store: Any, task_id: str, now: str) -> None:
         store.update_task(task_id, now=now, bump_version=False, entities=entities)
 
 
+def _tools_to_name(store: Any, task_id: str, item: dict[str, Any]) -> list[str]:
+    """The connector tools the approval of an external step names. What the plan listed, when a connector really has
+    it or a step of this task already needed it; and, for a step whose operation opens no tool and that lists none,
+    what the earlier steps of the task needed: those steps looked, found what doing it takes, and the first approval
+    should already cover it (on 2026-12-11 it did not, and the owner's first yes was bound to fail)."""
+    if item.get("action_class") != "external" or item.get("operation") in ("ask", "check", "inform"):
+        return []
+    from ..jobs.catalogue import connector_tools, known, task_needed_tools
+    from ..jobs.firewall import MAX_GRANTS, allowed_tools_for
+
+    catalogue = connector_tools()
+    needed = task_needed_tools(store, task_id, catalogue)
+    listed = [str(name) for name in item.get("tools") or []]
+    if listed:
+        return [name for name in listed if name in needed or known(name, catalogue)][:MAX_GRANTS]
+    if allowed_tools_for(item.get("operation")):
+        return []  # its operation already opens what it needs (mail, calendar, GitHub)
+    return needed[:MAX_GRANTS]
+
+
 def apply(
     store: Any, config: dict[str, Any], *, signals: list[dict[str, Any]], extract: dict[str, Any] | None,
     plan: dict[str, Any], now_dt: datetime, preferences: list[dict[str, Any]],
     existing_task: dict[str, Any] | None = None, owner_followup: bool = False, recall: dict[str, Any] | None = None,
-    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False, owner_answered: bool = False,
+    owner_bundle: bool = False, trigger: str = "", owner_ordered: bool = False, owner_answered: bool = False, owner_at: str = "",
 ) -> ActResult:
     """``owner_followup`` marks a bundle that answers a step the owner approved: its proposals are
     delivered now and outside the daily notice cap, because the owner was promised a result. ``recall`` is
@@ -900,8 +920,9 @@ def apply(
                 item_batch = "digest"
             elif item_batch == "silent" and operation == "check" and item.get("severity") in ("warning", "high") and not in_panel:
                 item_batch = "digest"  # a question the owner must answer (a hotel night short of the flight, 2026-11-07) is never silent
-            if high_check and operation != "check" and item_batch == "now" and needs_consent(config, task, item):
-                item_batch = "digest"  # the interruption carries the mistake alone; the other decisions ride the reminder
+            # The other decisions of the same plan travel with the interruption: they are one matter. Until 2026-12-12
+            # they rode the reminder, and the owner got «keep the 12:45 pick-up?» and, three minutes after answering,
+            # «do you have a van?» about the same order: «they are about the same thing, no follow-ups».
             timed = when is not None and when > now_dt  # a step for a chosen moment keeps its moment
             if (item_batch == "now" and not timed and not owner_followup and not correction and not high_check
                     and attention.reason != "protected_exception" and not item.get("protected")
@@ -920,10 +941,13 @@ def apply(
             expires_at = iso((when if deliver_after else now_dt) + ttl)
             fingerprint = canonical_hash({"task": task_id, "title": " ".join(item["title"].lower().split())})
             options = item.get("options") or [{"id": "do", "label": t(language, "btn_do")}, {"id": "no", "label": t(language, "btn_no")}]
+            tools_named = _tools_to_name(store, task_id, item)
             params = {"when": item.get("when", ""), "deliver_after": deliver_after, "rationale": item.get("rationale", ""),
                       "message": plan.get("message", ""), "urgency": urgency, "importance": item_importance,
                       **({"owner_followup": True} if owner_followup else {}),
                       **({"owner_ordered": True} if owner_ordered else {}),  # what the owner told Radar to do: its result is owed to them
+                      **({"owner_at": owner_at} if owner_at and answered_now else {}),  # they spoke just then: the answer does not wait for morning
+                      **({"grant_tools": tools_named} if tools_named else {}),  # the connector tools this approval lets the step use
                       **({"correction": True} if correction and item.get("operation") == "inform" else {}),
                       **({"ask": True} if item.get("ask") else {}),
                       **({"protected": True} if item.get("protected") else {}),  # a security flag: crosses quiet hours
