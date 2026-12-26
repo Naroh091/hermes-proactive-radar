@@ -7,18 +7,20 @@ from email.utils import parseaddr
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..i18n import t
+from ..i18n import language_of, t
 
 # Where a reply stops and the quoted history starts (bodies are whitespace-collapsed snippets).
 _QUOTE_MARKERS = re.compile(
     r"(?:^|\s)(?:"
     r"On .{5,160}? wrote:|El .{5,160}? escribi[oó]:|Le .{5,160}? a écrit ?:|Am .{5,160}? schrieb.{0,80}?:"
-    r"|-{2,} ?(?:Original Message|Mensaje original|Forwarded message|Mensaje reenviado) ?-{2,}"
+    r"|-{2,} ?(?:원본 메일|원본 메시지|전달된 메일|Original Message|Mensaje original|Forwarded message|Mensaje reenviado) ?-{2,}"
+    r"|보낸\s*사람\s*[:：] .{2,180}? (?:보낸\s*(?:날짜|시간)|날짜)\s*[:：]"
+    r"|\d{4}년\s*\d{1,2}월\s*\d{1,2}일 .{1,150}?님(?:이|이 작성|께서 작성)(?:한)?(?: 메일)?\s*[:：]"
     r"|From: .{3,200}? Sent: |De: .{3,200}? Enviado: "
     r")",
     re.I | re.S,
 )
-_SUBJECT_PREFIX = re.compile(r"^\s*(?:(?:re|fwd?|rv|aw|wg|tr)\s*:\s*)+", re.I)
+_SUBJECT_PREFIX = re.compile(r"^\s*(?:(?:답장|회신|전달|재전송|re|fwd?|rv|aw|wg|tr)\s*[:：]\s*)+", re.I)
 _MONTHS = {
     "es": ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"],
     "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
@@ -61,6 +63,9 @@ def when(value: Any, *, language: str = "es", tz: str = "UTC", now_dt: datetime 
         zone = timezone.utc
     local = moment.astimezone(zone)
     reference = (now_dt or datetime.now(timezone.utc)).astimezone(zone)
+    if language_of(language) == "ko":
+        year = f"{local.year}년 " if local.year != reference.year else ""
+        return f"{year}{local.month}월 {local.day}일 {local:%H:%M}"
     months = _MONTHS.get(str(language or "es")[:2].lower(), _MONTHS["en"])
     text = f"{local.day} {months[local.month - 1]} {local:%H:%M}"
     return text if local.year == reference.year else f"{text} {local.year}"

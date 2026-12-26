@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from ..i18n import language_of
 from ..llm import BudgetExhausted, LlmError
 from .reconcile import stems
 from ..prompts import CONSOLIDATE_PROMPT
@@ -47,6 +48,8 @@ def iso(value: datetime) -> str:
 
 
 def _lang(config: dict[str, Any]) -> str:
+    if language_of((config.get("owner") or {}).get("language")) == "ko":
+        return "Korean"
     return "English" if str((config.get("owner") or {}).get("language") or "es") == "en" else "español"
 
 

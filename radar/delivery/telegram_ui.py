@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
-from ..i18n import t
+from ..i18n import language_of, t
 from ..jobs.service import start_or_wait
 from ..transports import REPLY_CODE, with_reply_code
 from ..trust import describe, level_summary
@@ -417,8 +417,9 @@ def verify_from_session(rt: Any, identity: dict[str, str]) -> str:
     expected_chat = str((destination.get("address") or {}).get("chat_id") or "")
     if str(identity.get("chat_id") or "") != expected_chat:
         thread = identity.get("thread_id") or ""
+        topic = {"es": "tema", "ko": "주제"}.get(language_of(language), "topic")
         return t(language, "wrong_destination_detail", chat=identity.get("chat_id") or "?",
-                 chat_type=identity.get("chat_type") or "?", thread=f", tema {thread}" if thread and language.startswith("es") else (f", topic {thread}" if thread else ""),
+                 chat_type=identity.get("chat_type") or "?", thread=f", {topic} {thread}" if thread else "",
                  expected=expected_chat or "?")
     chat_type = str(identity.get("chat_type") or "private").lower()
     kind = "private" if chat_type in {"private", "dm", "direct", ""} else "group"

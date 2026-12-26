@@ -8,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 import logging
 
-from ..i18n import t
+from ..i18n import language_of, t
 from ..models import TASK_TERMINAL, canonical_hash
 from ..operations.native import mail_text
 from ..trust import EMAIL_SEND, decision_like, needs_consent
@@ -460,14 +460,15 @@ def draft_document(task_id: str, text: str, *, language: str, now_dt: datetime) 
         path.write_text(text, encoding="utf-8")
     except OSError:
         return None
-    return {"path": str(path), "filename": "borrador.txt" if str(language).startswith("es") else "draft.txt", "caption": t(language, "draft_file")}
+    filename = {"es": "borrador.txt", "ko": "답장초안.txt"}.get(language_of(language), "draft.txt")
+    return {"path": str(path), "filename": filename, "caption": t(language, "draft_file")}
 
 
-def report_document(store: Any, task: dict[str, Any], *, language: str, now_dt: datetime) -> dict[str, str] | None:
+def report_document(store: Any, task: dict[str, Any], *, language: str, now_dt: datetime, tz: str = "UTC") -> dict[str, str] | None:
     """A standalone HTML report of the task (evidence, checklist, proposals, jobs) the transport can attach."""
     try:
         html = render_task_report(task, signals=store.signals_for_task(task["id"], limit=20), proposals=store.list_proposals(task_id=task["id"], limit=20),
-                                  facts=store.list_facts(limit=20), jobs=store.list_jobs(task_id=task["id"], limit=10), language=language)
+                                  facts=store.list_facts(limit=20), jobs=store.list_jobs(task_id=task["id"], limit=10), language=language, tz=tz)
         folder = get_hermes_home() / "radar" / "reports"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"task-{task['id'][:8]}-{now_dt.strftime('%Y%m%d%H%M%S')}.html"
@@ -475,7 +476,8 @@ def report_document(store: Any, task: dict[str, Any], *, language: str, now_dt: 
     except Exception as exc:  # a report is a courtesy, never a reason to drop the notice
         log.debug("report not written: %s", exc)
         return None
-    return {"path": str(path), "filename": "informe.html" if str(language).startswith("es") else "report.html", "caption": t(language, "report_file")}
+    filename = {"es": "informe.html", "ko": "작업보고서.html"}.get(language_of(language), "report.html")
+    return {"path": str(path), "filename": filename, "caption": t(language, "report_file")}
 
 
 def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signal: dict[str, Any], now_dt: datetime,
@@ -528,7 +530,7 @@ def notify_job_result(store: Any, config: dict[str, Any], *, task_id: str, signa
     payload["urgent"] = not done
     payload["exempt"] = True
     if task.get("kind") == "work_item" and status == "succeeded" and (meta.get("findings") or meta.get("effects")):
-        document = report_document(store, task, language=language, now_dt=now_dt)
+        document = report_document(store, task, language=language, now_dt=now_dt, tz=(config.get("owner") or {}).get("timezone") or "UTC")
         if document:
             payload["document"] = document
     payload["in_progress"] = _in_progress(store, task["id"])

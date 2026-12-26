@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..i18n import language_name
+from ..i18n import ko, language_name, language_of
 from ..llm import LlmError
 from ..models import canonical_hash
 from ..pipeline.schemas import _arr, _obj, _STR, _NUM, _BOOL
@@ -27,18 +27,18 @@ log = logging.getLogger("radar.cards")
 
 LAYOUTS = ("boarding-pass", "receipt", "ticket", "calendar", "tag", "dial", "note")
 BUILTIN: dict[str, dict[str, Any]] = {
-    "trip": {"label": {"es": "Viaje", "en": "Trip"}, "icon": "✈️", "hue": 205, "layout": "boarding-pass"},
-    "purchase": {"label": {"es": "Compra", "en": "Purchase"}, "icon": "🧾", "hue": 32, "layout": "receipt"},
-    "work_item": {"label": {"es": "Trabajo", "en": "Work item"}, "icon": "🛠️", "hue": 268, "layout": "ticket"},
-    "commitment": {"label": {"es": "Compromiso", "en": "Commitment"}, "icon": "📌", "hue": 350, "layout": "calendar"},
-    "check": {"label": {"es": "Comprobar", "en": "Check"}, "icon": "⚠️", "hue": 48, "layout": "tag"},
-    "routine": {"label": {"es": "Rutina", "en": "Routine"}, "icon": "🔁", "hue": 160, "layout": "dial"},
-    "other": {"label": {"es": "Nota", "en": "Note"}, "icon": "📝", "hue": 0, "layout": "note"},
+    "trip": {"label": {"es": "Viaje", "en": "Trip", "ko": "여행"}, "icon": "✈️", "hue": 205, "layout": "boarding-pass"},
+    "purchase": {"label": {"es": "Compra", "en": "Purchase", "ko": "구매"}, "icon": "🧾", "hue": 32, "layout": "receipt"},
+    "work_item": {"label": {"es": "Trabajo", "en": "Work item", "ko": "업무"}, "icon": "🛠️", "hue": 268, "layout": "ticket"},
+    "commitment": {"label": {"es": "Compromiso", "en": "Commitment", "ko": "약속"}, "icon": "📌", "hue": 350, "layout": "calendar"},
+    "check": {"label": {"es": "Comprobar", "en": "Check", "ko": "확인"}, "icon": "⚠️", "hue": 48, "layout": "tag"},
+    "routine": {"label": {"es": "Rutina", "en": "Routine", "ko": "반복 일정"}, "icon": "🔁", "hue": 160, "layout": "dial"},
+    "other": {"label": {"es": "Nota", "en": "Note", "ko": "메모"}, "icon": "📝", "hue": 0, "layout": "note"},
 }
 MIN_CLUSTER = 3
 _STOP = {"de", "la", "el", "los", "las", "un", "una", "y", "o", "en", "con", "por", "para", "del", "al", "the", "a", "an", "of", "to", "for", "in", "on", "and"}
-_MONTHS = {"es": ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"], "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]}
-_WEEKDAYS = {"es": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"], "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+_MONTHS = {"ko": ko.MONTHS, "es": ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"], "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]}
+_WEEKDAYS = {"ko": ko.WEEKDAYS, "es": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"], "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
 
 CARD_KIND_SCHEMA = _obj({
     "kinds": _arr(_obj({
@@ -67,7 +67,7 @@ def builtin_rows(now: str) -> list[dict[str, Any]]:
 
 
 def _words(text: Any) -> list[str]:
-    return [w for w in re.findall(r"[\wáéíóúñü]+", str(text or "").lower()) if w not in _STOP and len(w) > 2 and not w.isdigit()]
+    return [w for w in re.findall(r"[\wáéíóúñü]+", str(text or "").lower()) if w not in _STOP and (len(w) > 2 or re.fullmatch(r"[가-힣]{2}", w)) and not w.isdigit()]
 
 
 def task_text(task: dict[str, Any]) -> str:
@@ -117,8 +117,9 @@ def _day_label(value: Any, language: str, tz: str) -> dict[str, Any]:
     except Exception:
         zone = timezone.utc
     local = moment.astimezone(zone)
-    months = _MONTHS.get(language[:2], _MONTHS["en"])
-    weekdays = _WEEKDAYS.get(language[:2], _WEEKDAYS["en"])
+    lang = language_of(language)
+    months = _MONTHS.get(lang, _MONTHS["en"])
+    weekdays = _WEEKDAYS.get(lang, _WEEKDAYS["en"])
     return {"day": local.day, "month": months[local.month - 1], "weekday": weekdays[local.weekday()], "time": local.strftime("%H:%M"), "iso": local.isoformat()}
 
 
@@ -127,15 +128,29 @@ def cron_label(expression: str, language: str) -> str:
     if len(parts) != 5:
         return expression
     minute, hour, _dom, _mon, dow = parts
-    weekdays = _WEEKDAYS.get(language[:2], _WEEKDAYS["en"])
+    lang = language_of(language)
+    if lang == "ko" and (_dom != "*" or _mon != "*"):
+        return expression  # e.g. first of each month is not a daily reminder
+    weekdays = _WEEKDAYS.get(lang, _WEEKDAYS["en"])
     try:
         time = f"{int(hour):02d}:{int(minute):02d}" if hour.isdigit() and minute.isdigit() else ""
     except ValueError:
         time = ""
+    if lang == "ko" and time:
+        if int(hour) > 23 or int(minute) > 59 or (dow.isdigit() and int(dow) > 7):
+            return expression
+        if dow == "1-5":
+            return f"평일 {time}"
+        if dow in ("0,6", "6,0", "6,7"):
+            return f"주말 {time}"
     if dow.isdigit() and time:
         day = weekdays[(int(dow) + 6) % 7]
+        if lang == "ko":
+            return f"매주 {day} {time}"
         return (f"cada {day} a las {time}" if language.startswith("es") else f"every {day} at {time}")
     if dow == "*" and time:
+        if lang == "ko":
+            return f"매일 {time}"
         return (f"cada día a las {time}" if language.startswith("es") else f"every day at {time}")
     return expression
 
@@ -152,14 +167,14 @@ def artifact(task: dict[str, Any], card: dict[str, Any], *, language: str, tz: s
     if layout == "boarding-pass":
         out["from"] = places[0] if places else ""
         out["to"] = places[-1] if len(places) > 1 else (places[0] if places else "")
-        out["code"] = next((str(i["value"]) for i in identifiers if re.search(r"locali|pnr|booking|reserva|ref", str(i.get("label") or ""), re.I)), "")
+        out["code"] = next((str(i["value"]) for i in identifiers if re.search(r"예약|발권|locali|pnr|booking|reserva|ref", str(i.get("label") or ""), re.I)), "")
         out["depart"] = _day_label(dates[0]["when"], language, tz) if dates else _day_label(task.get("due_at"), language, tz)
         out["return"] = _day_label(dates[-1]["when"], language, tz) if len(dates) > 1 else {}
         out["legs"] = [{"label": str(d.get("label") or ""), **_day_label(d["when"], language, tz)} for d in dates[:4]]
     elif layout == "receipt":
         out["lines"] = [str(i) for i in (entities.get("items") or [])[:4] if isinstance(i, str)]
         out["amount"] = {"value": amounts[0].get("value"), "currency": str(amounts[0].get("currency") or ""), "label": str(amounts[0].get("label") or "")} if amounts else {}
-        out["order"] = next((str(i["value"]) for i in identifiers if re.search(r"order|pedido|invoice|factura|ref", str(i.get("label") or ""), re.I)), "")
+        out["order"] = next((str(i["value"]) for i in identifiers if re.search(r"주문|결제|영수증|order|pedido|invoice|factura|ref", str(i.get("label") or ""), re.I)), "")
         out["vendor"] = next((str(o) for o in (entities.get("organizations") or []) if isinstance(o, str)), "")
         out["delivery"] = _day_label(dates[0]["when"], language, tz) if dates else {}
     elif layout == "ticket":

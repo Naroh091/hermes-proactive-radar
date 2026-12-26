@@ -287,7 +287,7 @@ def explain_tool(ctx, args=None, **kwargs) -> str:
             path = reports / f"{task_id}.html"
             path.write_text(
                 render_task_report(task, signals=signals, proposals=proposals, facts=store.list_facts(limit=20), jobs=jobs,
-                                   language=cfg["owner"].get("language", "es")),
+                                   language=cfg["owner"].get("language", "es"), tz=cfg["owner"].get("timezone", "UTC")),
                 encoding="utf-8",
             )
             payload["html_path"] = str(path)

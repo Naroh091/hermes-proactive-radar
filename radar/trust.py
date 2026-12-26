@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .i18n import language_of
 from .reversibility import proposal_class
 
 LEVELS = ("cautious", "balanced", "autonomous")
@@ -109,6 +110,27 @@ def may_auto_run(trust: dict[str, Any], action_class: str, *, kind: str | None =
 
 
 GUIDE: dict[str, dict[str, Any]] = {
+    "ko": {
+        "intro": (
+            "Radar가 제안하는 작업은 영향을 주는 범위에 따라 세 가지로 나뉩니다.\n"
+            "  read      조회, 비교, 분석 등 정보를 바꾸지 않는 작업\n"
+            "  local     답장 초안 작성, 브랜치 생성, 보고서 작성 등 되돌릴 수 있는 작업\n"
+            "  external  메일 발송, 예약, 결제, 배포, 병합 등 외부에 영향을 주는 작업\n"
+            "아래에서 어느 범위까지 자동으로 진행할지 선택하세요."
+        ),
+        "levels": {
+            "cautious": "cautious — 자료만 조회합니다. 변경이 필요하면 먼저 승인을 요청합니다.",
+            "balanced": "balanced — 조회와 개인 작업을 진행합니다. 외부 작업은 먼저 승인을 요청합니다. (권장)",
+            "autonomous": "autonomous — balanced에 더해 trust.auto_external로 지정한 일부 외부 작업을 진행합니다. 메일 발송과 메일 초안 등록은 매번 승인을 요청합니다. 결제, 예약, 배포, 병합은 자동으로 실행하지 않습니다.",
+        },
+        "examples": (
+            "항공권만 있고 숙소가 없을 때를 예로 들어 볼게요.\n"
+            "  cautious   숙소가 필요하다고 알리고 후보를 찾아볼지 묻습니다.\n"
+            "  balanced   숙소 후보와 가격을 찾아 알려 드리고 예약 전에 승인을 요청합니다.\n"
+            "  autonomous 숙소를 찾아 드리며 예약과 결제에는 여전히 승인이 필요합니다."
+        ),
+        "overrides": "작업 종류별 설정은 trust.overrides에서 조정합니다.",
+    },
     "es": {
         "intro": (
             "Cada paso que Radar propone tiene una clase según lo que cambia:\n"
@@ -163,8 +185,7 @@ GUIDE: dict[str, dict[str, Any]] = {
 
 
 def _guide(language: str | None) -> dict[str, Any]:
-    code = str(language or "es").lower().split("-")[0]
-    return GUIDE.get(code, GUIDE["en"])
+    return GUIDE.get(language_of(language), GUIDE["en"])
 
 
 def level_summary(level: str, language: str | None = "es") -> str:

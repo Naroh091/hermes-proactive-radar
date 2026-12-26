@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .i18n import language_of
+
 ORIGIN_TAG = "hermes-radar"
 
 READ_OPERATIONS = frozenset({
@@ -78,6 +80,10 @@ def requires_approval(operation: str | None) -> bool:
 
 def build_origin_mark(task_id: str, evidence_refs: list[str] | None, language: str = "es") -> str:
     refs = ", ".join(str(r) for r in (evidence_refs or [])[:10])
+    if language_of(language) == "ko":
+        evidence = f"근거 자료 {refs}" if refs else "인용된 근거가 없습니다."
+        return (f"\n\n---\n{ORIGIN_TAG}에서 자동 작성한 작업 {task_id}입니다. {evidence}\n"
+                "자동으로 병합하지 않습니다. 직접 검토해 주세요.")
     if language.startswith("es"):
         return (
             "\n\n---\n"

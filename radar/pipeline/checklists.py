@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ..i18n import language_of
+
 CHECKLISTS: dict[str, list[str]] = {
     "trip": [
         "outbound transport booked",
@@ -43,6 +45,30 @@ CHECKLISTS: dict[str, list[str]] = {
 
 # Template items are stable identifiers (the model reports status against them); these are their labels.
 LABELS: dict[str, dict[str, str]] = {
+    "ko": {
+        "outbound transport booked": "가는 교통편 예약",
+        "lodging booked for every night of the stay": "숙박 전 일정 예약",
+        "return transport booked": "돌아오는 교통편 예약",
+        "local transport or transfers arranged": "현지 이동편 확인",
+        "online check-in (airlines open it about 24h before departure)": "온라인 체크인",
+        "travel documents valid for the destination": "여행 서류 유효 여부",
+        "calendar blocked for the dates": "캘린더에 기간 반영",
+        "order confirmed": "주문 확인",
+        "payment charged for the expected amount": "실제 결제액 확인",
+        "shipping notification received": "발송 알림 수신",
+        "delivered": "배송 완료",
+        "item matches what was wanted (size, model, compatibility)": "규격과 호환성 확인",
+        "return or warranty window noted": "반품·보증 기한 확인",
+        "issue reproduced": "문제 재현",
+        "root cause identified": "원인 확인",
+        "fix branch or pull request prepared": "수정 브랜치 또는 변경 요청 준비",
+        "reporter answered": "제보자에게 회신",
+        "deployed or verified in production": "운영 환경 반영 또는 검증",
+        "deadline known": "기한 확인",
+        "work scheduled": "작업 일정 확정",
+        "delivered or answered": "전달 또는 답변 완료",
+        "inconsistency confirmed with the owner": "사용자와 불일치 확인"
+    },
     "es": {
         "outbound transport booked": "transporte de ida reservado",
         "lodging booked for every night of the stay": "alojamiento reservado para todas las noches",
@@ -72,8 +98,15 @@ LABELS: dict[str, dict[str, str]] = {
 
 def label(item: str, language: str | None) -> str:
     """Human label for a checklist item in the owner's language; unknown items pass through."""
-    table = LABELS.get(str(language or "en").split("-")[0].lower(), {})
+    table = LABELS.get(language_of(language or "en"), {})
     return table.get(" ".join(str(item or "").lower().split()), str(item or ""))
+
+
+def display_items(items: list[dict], language: str | None) -> list[dict]:
+    """Translate template labels for display only. Keep custom text and stored item keys intact."""
+    if language_of(language) != "ko":
+        return items
+    return [{**row, "item": label(row["item"], language)} if row.get("item") else row for row in items]
 
 
 def template_for(kind: str) -> list[dict[str, str]]:
@@ -89,7 +122,8 @@ def _words(text: str) -> set[str]:
     """Accent-free, parenthesis-free significant word stems, so a translated or reworded label still matches its item."""
     plain = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
     plain = re.sub(r"\([^)]*\)", " ", plain.lower())
-    out: set[str] = set()
+    # Preserve Hangul alongside the accent-free stems derived from the ASCII representation.
+    out: set[str] = set(re.findall(r"[가-힣]+", unicodedata.normalize("NFC", str(text or ""))))
     for word in re.findall(r"[a-z0-9-]+", plain):
         word = _SYNONYMS.get(word, word)
         if word in _STOPWORDS or len(word) < 3:
