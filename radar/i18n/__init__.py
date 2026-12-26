@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from .ko import KOREAN
+
 STRINGS: dict[str, dict[str, str]] = {
+    "ko": KOREAN,
     "es": {
         "verified": "Destino de Radar verificado.",
         "not_configured": "Radar no está configurado para Telegram.",
@@ -380,7 +383,7 @@ STRINGS: dict[str, dict[str, str]] = {
 
 
 def language_of(value: Any) -> str:
-    code = str(value or "es").lower().split("-")[0]
+    code = str(value or "es").lower().replace("_", "-").split("-")[0]
     return code if code in STRINGS else "en"
 
 
@@ -394,4 +397,4 @@ def t(language: Any, key: str, **kwargs: Any) -> str:
 
 
 def language_name(language: Any) -> str:
-    return {"es": "Spanish", "en": "English"}.get(language_of(language), "English")
+    return {"es": "Spanish", "en": "English", "ko": "Korean"}.get(language_of(language), "English")

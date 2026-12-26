@@ -84,6 +84,8 @@ hermes radar validate
 hermes gateway restart
 ```
 
+For Korean (한국어), choose `ko` during `hermes radar setup` or set `owner.language` to `ko` in the plugin settings. Radar also accepts `ko-KR` and `ko_KR`. Set `owner.timezone` separately (for example, `Asia/Seoul`) to display dates in your time zone.
+
 Then, from the chat where you want to hear from Radar:
 
 ```

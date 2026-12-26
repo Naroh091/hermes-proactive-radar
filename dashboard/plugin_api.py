@@ -31,6 +31,7 @@ from radar.delivery.responses import OPEN_PROPOSAL, act_on_task, respond_to_prop
 from radar.jobs.service import start_or_wait  # noqa: E402
 from radar.models import TASK_TERMINAL  # noqa: E402
 from radar.patterns import describe as describe_pattern, dismiss as dismiss_pattern  # noqa: E402
+from radar.pipeline.checklists import display_items  # noqa: E402
 from radar.redact import redact  # noqa: E402
 from uuid import uuid4  # noqa: E402
 from radar.render.cards import BUILTIN as CARD_BUILTIN, artifact as card_artifact, assign as assign_card  # noqa: E402
@@ -122,7 +123,7 @@ def _task_view(store: Store, config: dict[str, Any], task: dict[str, Any], *, no
         "id": task["id"], "kind": task.get("kind"), "title": task.get("title"), "summary": task.get("summary"), "status": task.get("status"),
         "due_at": task.get("due_at"), "next_review_at": task.get("next_review_at"), "muted": bool(task.get("muted")), "updated_at": task.get("updated_at"),
         "created_at": task.get("created_at"), "confidence": task.get("confidence"),
-        "checklist": [c for c in task.get("checklist") or [] if isinstance(c, dict)],
+        "checklist": display_items([c for c in task.get("checklist") or [] if isinstance(c, dict)], owner.get("language")),
         "entities": {k: v for k, v in entities.items() if k in ("repo", "pr", "branch", "pattern_id", "schedule_cron") and v},
         "draft": (entities.get("draft") or {}).get("text", "")[:DRAFT_INLINE] if isinstance(entities.get("draft"), dict) else "",
         "context": thread_context(store, task["id"], config, now_dt=now_dt),
@@ -223,7 +224,8 @@ def task_report(task_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="task not found")
     html = render_task_report(task, signals=store.signals_for_task(task_id, limit=20), proposals=store.list_proposals(task_id=task_id, limit=20),
                               facts=store.list_facts(limit=20), jobs=store.list_jobs(task_id=task_id, limit=10),
-                              language=str((config.get("owner") or {}).get("language") or "es"))
+                              language=str((config.get("owner") or {}).get("language") or "es"),
+                              tz=str((config.get("owner") or {}).get("timezone") or "UTC"))
     return {"html": html, "data_url": "data:text/html;base64," + base64.b64encode(html.encode("utf-8")).decode("ascii")}
 
 

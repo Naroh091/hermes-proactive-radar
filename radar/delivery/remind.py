@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from ..i18n import language_name, t
+from ..i18n import ko, language_name, language_of, t
 from ..pipeline.schemas import REMIND_SCHEMA
 from .notice import fit
 from ..prompts import REMIND_PROMPT
@@ -63,13 +63,14 @@ def _facts(task: dict[str, Any]) -> dict[str, Any]:
 
 
 _WEEKDAYS = {  # cron order: 0 = Sunday
+    "ko": [ko.WEEKDAYS[-1], *ko.WEEKDAYS[:-1]],
     "es": ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"],
     "en": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
 }
 
 
 def _weekday(index: Any, language: str) -> str:
-    names = _WEEKDAYS.get(str(language or "es")[:2].lower(), _WEEKDAYS["en"])
+    names = _WEEKDAYS.get(language_of(language), _WEEKDAYS["en"])
     try:
         return names[int(index) % 7]
     except (TypeError, ValueError):

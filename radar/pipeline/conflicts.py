@@ -14,18 +14,18 @@ import re
 from datetime import date
 from typing import Any
 
-from ..i18n import t
+from ..i18n import language_of, t
 from .correlate import _DAY
 
 AWAY_KINDS = ("trip",)  # what places the owner elsewhere
 DATED_KINDS = ("purchase",)  # what binds a day at home: a delivery (a commitment's deadline binds no place)
 MAX_TRIP_DAYS = 14
-# Labels of the dates that are days of a trip, and of the dates that bind the owner at home. Spanish and English, the
-# languages the extractor writes in for this owner; a label that says nothing recognisable is not a day away.
-_TRAVEL = re.compile(r"check-?in|check-?out|entrada|salida|\bida\b|vuelta|vuelo|flight|depart|arriv|return|llegada|regreso|estancia|\bstay\b|noche|night|tren|train", re.I)
-_DELIVERY = re.compile(r"entrega|deliver|reparto|recogida|pick-?up|\bcita\b|appointment|instalaci|install", re.I)
+# Labels of the dates that are days of a trip, and of the dates that bind the owner at home. An unrecognised label
+# is not enough evidence to treat a date as a day away.
+_TRAVEL = re.compile(r"출국|귀국|출발|도착|숙박|체크인|체크아웃|항공편|체류|기차|check-?in|check-?out|entrada|salida|\bida\b|vuelta|vuelo|flight|depart|arriv|return|llegada|regreso|estancia|\bstay\b|noche|night|tren|train", re.I)
+_DELIVERY = re.compile(r"택배|수령|배송|배달|방문설치|설치일|entrega|deliver|reparto|recogida|pick-?up|\bcita\b|appointment|instalaci|install", re.I)
 # A dated entity that is a deadline, not a day of the trip: the free-cancellation limit, a payment date.
-_DEADLINE = re.compile(r"cancel|anul|l[ií]mite|plazo|deadline|refund|reembols|pago|payment|vencimiento|due date", re.I)
+_DEADLINE = re.compile(r"취소|마감|환불|결제|기한|cancel|anul|l[ií]mite|plazo|deadline|refund|reembols|pago|payment|vencimiento|due date", re.I)
 
 
 def _days(dates: Any, pattern: re.Pattern[str]) -> list[str]:
@@ -62,7 +62,9 @@ def dated_days(item: dict[str, Any]) -> list[str]:
     return sorted(set(days))
 
 
-def _pretty(day: str) -> str:
+def _pretty(day: str, language: str = "es") -> str:
+    if language_of(language) == "ko":
+        return f"{day[5:7]}월 {day[8:10]}일"
     return f"{day[8:10]}/{day[5:7]}"
 
 
@@ -76,7 +78,7 @@ def away_checks(extract: dict[str, Any], candidates: list[dict[str, Any]], *, la
             for candidate in candidates:
                 span = travel_days(candidate) if candidate.get("kind") in AWAY_KINDS else None
                 if span and span[0] <= day <= span[1]:
-                    return [{"description": t(language, "check_away", item=title, day=_pretty(day), start=_pretty(span[0]), end=_pretty(span[1]),
+                    return [{"description": t(language, "check_away", item=title, day=_pretty(day, language), start=_pretty(span[0], language), end=_pretty(span[1], language),
                                               trip=str(candidate.get("title") or "")), "severity": "high", "ask_user": True}]
     elif category in AWAY_KINDS:
         span = travel_days({"entities": extract.get("entities") or {}})
@@ -86,8 +88,8 @@ def away_checks(extract: dict[str, Any], candidates: list[dict[str, Any]], *, la
                     continue
                 for day in dated_days(candidate):
                     if span[0] <= day <= span[1]:
-                        return [{"description": t(language, "check_away", item=str(candidate.get("title") or ""), day=_pretty(day), start=_pretty(span[0]),
-                                                  end=_pretty(span[1]), trip=title), "severity": "high", "ask_user": True}]
+                        return [{"description": t(language, "check_away", item=str(candidate.get("title") or ""), day=_pretty(day, language), start=_pretty(span[0], language),
+                                                  end=_pretty(span[1], language), trip=title), "severity": "high", "ask_user": True}]
     return []
 
 

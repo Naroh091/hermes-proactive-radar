@@ -335,53 +335,64 @@ def _setup(ctx, *, yes: bool) -> int:
     home = _hermes_home()
     cfg = load_config(ctx)
     from .trust import guide_text, level_summary
+    from .i18n import language_of
 
     print("Radar setup\n")
-    language = _ask("Language (es | en)", cfg["owner"].get("language") or "es", yes=yes)
+    language = _ask("Language / 언어 (es | en | ko)", cfg["owner"].get("language") or "es", yes=yes)
+    if language.strip() == "한국어":
+        language = "ko"
+    ko = language_of(language) == "ko"
     print("\n" + guide_text(language) + "\n")
-    level = _ask("Trust level (cautious | balanced | autonomous)", cfg["trust"]["level"], yes=yes)
+    level = _ask("작업 권한 (cautious | balanced | autonomous)" if ko else "Trust level (cautious | balanced | autonomous)", cfg["trust"]["level"], yes=yes)
     if level not in ("cautious", "balanced", "autonomous"):
         level = "balanced"
     print(f"  {level_summary(level, language)}")
-    print(f"  ({', '.join(describe(level)['auto_classes'])} run alone; external asks)")
-    _fallback_note()
-    learn = _ask("Learn your habits from the last 12 months of mail and calendar on the first start? (y/n)",
+    if ko:
+        print("  자동으로 진행하는 작업 유형은 " + ", ".join(describe(level)["auto_classes"]) + "입니다.")
+    else:
+        print(f"  ({', '.join(describe(level)['auto_classes'])} run alone; external asks)")
+    _fallback_note(ko=ko)
+    learn = _ask("처음 실행할 때 지난 12개월의 메일과 일정에서 반복되는 패턴을 찾을까요? (y/n)" if ko else "Learn your habits from the last 12 months of mail and calendar on the first start? (y/n)",
                  "y" if (cfg.get("warmup") or {}).get("enabled", True) else "n", yes=yes)
-    owner_id = _ask("Owner id (any stable label)", cfg["owner"].get("id") or "owner", yes=yes)
-    timezone_name = _ask("Timezone", cfg["owner"].get("timezone") or "UTC", yes=yes)
-    quiet_start = _ask("Quiet hours start (HH:MM)", cfg["notifications"]["quiet_start"], yes=yes)
-    quiet_end = _ask("Quiet hours end (HH:MM)", cfg["notifications"]["quiet_end"], yes=yes)
+    owner_id = _ask("본인 식별자 (계속 사용할 이름)" if ko else "Owner id (any stable label)", cfg["owner"].get("id") or "owner", yes=yes)
+    timezone_name = _ask("시간대 (한국은 Asia/Seoul)" if ko else "Timezone", cfg["owner"].get("timezone") or "UTC", yes=yes)
+    quiet_start = _ask("방해 금지 시작 (HH:MM)" if ko else "Quiet hours start (HH:MM)", cfg["notifications"]["quiet_start"], yes=yes)
+    quiet_end = _ask("방해 금지 종료 (HH:MM)" if ko else "Quiet hours end (HH:MM)", cfg["notifications"]["quiet_end"], yes=yes)
     brief_default = (cfg.get("brief") or {})
-    brief_on = _ask("Morning brief with agenda, conflicts and replies owed at a fixed hour? (y/n)",
+    brief_on = _ask("일정, 겹치는 약속, 필요한 답장을 정해진 시각에 알려드릴까요? (y/n)" if ko else "Morning brief with agenda, conflicts and replies owed at a fixed hour? (y/n)",
                     "y" if brief_default.get("enabled") else "n", yes=yes)
-    brief_time = _ask("  brief time (HH:MM)", str(brief_default.get("time") or "07:00"), yes=yes) if brief_on.lower() == "y" else str(brief_default.get("time") or "07:00")
-    platform = (_ask("Where should Radar write to you? A platform your gateway is connected to (telegram, discord, slack, whatsapp…)",
+    brief_time = _ask("  브리핑 시각 (HH:MM)" if ko else "  brief time (HH:MM)", str(brief_default.get("time") or "07:00"), yes=yes) if brief_on.lower() == "y" else str(brief_default.get("time") or "07:00")
+    platform = (_ask("알림을 받을 서비스 (연결된 telegram, discord, slack, whatsapp 등)" if ko else "Where should Radar write to you? A platform your gateway is connected to (telegram, discord, slack, whatsapp…)",
                      str(cfg["destination"].get("platform") or "telegram"), yes=yes) or "telegram").strip().lower()
-    chat_id = _ask(f"{platform} chat id for notices (empty to skip)", str((cfg["destination"].get("address") or {}).get("chat_id") or ""), yes=yes)
-    owner_platform_id = _ask(f"{platform} user id of the owner", str(cfg["destination"].get("owner_platform_id") or ""), yes=yes) if chat_id else ""
+    chat_id = _ask(f"{platform} 알림 대화방 ID (비워 두면 건너뜀)" if ko else f"{platform} chat id for notices (empty to skip)", str((cfg["destination"].get("address") or {}).get("chat_id") or ""), yes=yes)
+    owner_platform_id = _ask(f"{platform} 본인 사용자 ID" if ko else f"{platform} user id of the owner", str(cfg["destination"].get("owner_platform_id") or ""), yes=yes) if chat_id else ""
 
     rows = discover(home)
     existing = {s["id"]: s for s in cfg["sources"]}
     chosen: list[dict[str, Any]] = [s for s in cfg["sources"] if s.get("kind") == "http_status"]
     mcp_servers: list[str] = []
-    print("\nMCP servers and command-line connectors:")
+    print("\nMCP 서버와 명령줄 연결 도구" if ko else "\nMCP servers and command-line connectors:")
     for row in rows:
         name = row.get("server") or row.get("label") or row.get("provider") or "?"
-        state = row["provider"] or ("unknown" if row["cached"] else "not cached")
+        unknown = ("알 수 없음" if row["cached"] else "미확인") if ko else ("unknown" if row["cached"] else "not cached")
+        state = row["provider"] or unknown
         if row.get("cli"):
-            state += " (ready)" if row.get("ready") else " (not ready: derive its mapping or authorise it first)"
+            if ko:
+                state += " (준비됨)" if row.get("ready") else " (연결 설정 또는 인증 필요)"
+            else:
+                state += " (ready)" if row.get("ready") else " (not ready: derive its mapping or authorise it first)"
         print(f"  {name:<44} {row['kind'] or '-':<10} {state}")
     for suggestion in suggest_sources(rows):
         current = existing.get(suggestion["id"], {})
         merged = {**suggestion, **{k: v for k, v in current.items() if k in suggestion}}
         via = suggestion.get("server") or f"{suggestion['provider']} (command-line)"
         if suggestion["kind"] == "gmail":
-            use = _ask(f"Watch Gmail through {via}? (y/n)", "y" if current or yes else "n", yes=yes)
+            use = _ask(f"Gmail을 확인할까요? ({via}) (y/n)" if ko else f"Watch Gmail through {via}? (y/n)", "y" if current or yes else "n", yes=yes)
             if use.lower() != "y":
                 continue
-            merged["address"] = _ask(f"  email address of {via}", current.get("address", ""), yes=yes)
+            merged["address"] = _ask(f"  {via}에 연결한 메일 주소" if ko else f"  email address of {via}", current.get("address", ""), yes=yes)
             if "@" not in merged["address"]:
-                print("  skipped: an address is required")
+                print("  메일 주소가 없어 건너뛰었습니다." if ko else "  skipped: an address is required")
                 continue
             push = dict(current.get("push") or merged.get("push") or {})
             if not suggestion.get("server"):
@@ -389,10 +400,10 @@ def _setup(ctx, *, yes: bool) -> int:
                 merged["push"] = push
                 chosen.append(merged)
                 continue
-            want_push = _ask("  enable Gmail push (Pub/Sub)? (y/n)", "y" if push.get("enabled") else "n", yes=yes)
+            want_push = _ask("  Gmail 푸시(Pub/Sub)를 사용할까요? (y/n)" if ko else "  enable Gmail push (Pub/Sub)? (y/n)", "y" if push.get("enabled") else "n", yes=yes)
             if want_push.lower() == "y":
                 push["enabled"] = True
-                push["topic"] = _ask("  Pub/Sub topic (projects/<id>/topics/<name>)", push.get("topic", ""), yes=yes)
+                push["topic"] = _ask("  Pub/Sub 주제 (projects/<id>/topics/<name>)" if ko else "  Pub/Sub topic (projects/<id>/topics/<name>)", push.get("topic", ""), yes=yes)
                 push.pop("credentials_path", None)  # radar only receives the push; the watch belongs to the mail integration
                 if not push["topic"]:
                     push["enabled"] = False
@@ -400,7 +411,7 @@ def _setup(ctx, *, yes: bool) -> int:
                 push["enabled"] = False
             merged["push"] = push
         elif suggestion["kind"] == "calendar":
-            use = _ask(f"Watch calendar through {via}? (y/n)", "y" if current else "n", yes=yes)
+            use = _ask(f"캘린더를 확인할까요? ({via}) (y/n)" if ko else f"Watch calendar through {via}? (y/n)", "y" if current else "n", yes=yes)
             if use.lower() != "y":
                 continue
         chosen.append(merged)
@@ -423,7 +434,7 @@ def _setup(ctx, *, yes: bool) -> int:
                                    "address": {"chat_id": str(chat_id)}, "owner_platform_id": str(owner_platform_id)}
     any_push = any(s.get("kind") == "gmail" and (s.get("push") or {}).get("enabled") for s in chosen)
     if any_push:
-        public_url = _ask("Public HTTPS URL that reaches the receiver (tunnel)", cfg["ingress"]["gmail_receiver"].get("public_url", ""), yes=yes)
+        public_url = _ask("수신기에 연결되는 공개 HTTPS 주소 (터널)" if ko else "Public HTTPS URL that reaches the receiver (tunnel)", cfg["ingress"]["gmail_receiver"].get("public_url", ""), yes=yes)
         settings["ingress"] = {"gmail_receiver": {**cfg["ingress"]["gmail_receiver"], "enabled": True, "public_url": public_url}}
     from .schemas import validate_config
     from .config import _merge
@@ -438,14 +449,14 @@ def _setup(ctx, *, yes: bool) -> int:
     if callable(setter):
         for key, value in settings.items():
             setter(key, value)
-        print(f"\nSettings written to {ENTRY}.settings.")
+        print(f"\n설정을 {ENTRY}.settings에 저장했습니다." if ko else f"\nSettings written to {ENTRY}.settings.")
     else:
-        print(f"\nSettings (copy into {ENTRY}.settings):")
+        print(f"\n다음 내용을 {ENTRY}.settings에 복사해 주세요." if ko else f"\nSettings (copy into {ENTRY}.settings):")
         _print(settings)
-    _grant_mcp(mcp_servers, yes=yes)
+    _grant_mcp(mcp_servers, yes=yes, ko=ko)
     if any_push:
         _install_push_route(home, cfg["ingress"]["gmail_receiver"].get("route", "gmail-push"))
-    print(f"\nNext: enable the plugin (`{GRANT_COMMAND}`), restart the gateway, then send /radar verify from the owner's chat.")
+    print(f"\n플러그인을 활성화하고({GRANT_COMMAND}) 게이트웨이를 다시 시작하세요. 알림을 설정했다면 본인 대화방에서 /radar verify로 확인하세요." if ko else f"\nNext: enable the plugin (`{GRANT_COMMAND}`), restart the gateway, then send /radar verify from the owner's chat.")
     return 0
 
 
@@ -466,7 +477,7 @@ def _fallback_offer(config: dict[str, Any]) -> tuple[list[dict[str, str]], bool,
     return entries, override_granted(config), ", ".join(f"{e['model']} via {e['provider']}" for e in entries)
 
 
-def _fallback_note() -> None:
+def _fallback_note(*, ko: bool = False) -> None:
     """Onboarding: say where the model fallback stands. Granting it is Hermes' question (the manifest declares the
     capabilities and ``hermes plugins install`` / ``enable`` asks for them), never one this setup answers or writes."""
     host = _host_config()
@@ -477,6 +488,15 @@ def _fallback_note() -> None:
     except Exception:
         return
     entries, granted, names = _fallback_offer(config)
+    if ko:
+        print("\n기본 모델을 사용합니다. 일부 오류가 발생했을 때만 대체 모델을 사용하며 지출 한도에 도달하면 대기합니다.")
+        if not entries:
+            print("대체 모델이 설정되지 않아 기본 모델이 실패하면 대기합니다.")
+        elif granted:
+            print(f"사용을 허용한 대체 모델은 {names}입니다.")
+        else:
+            print(f"대체 모델 {names} 사용 권한이 없습니다. 필요하면 Hermes에서 직접 허용하세요.")
+        return
     print("\nModel fallback: radar's own calls (triage, planning, reminders) use the main model; Hermes only switches\n"
           "  provider for a few error kinds, and a spend limit is not one of them.")
     if not entries:
@@ -488,7 +508,7 @@ def _fallback_note() -> None:
               f"  capabilities through Hermes: `{GRANT_COMMAND}`.")
 
 
-def _grant_mcp(servers: list[str], *, yes: bool) -> None:
+def _grant_mcp(servers: list[str], *, yes: bool, ko: bool = False) -> None:
     """The MCP servers behind the chosen sources go into the plugin's allowlist only when the owner says so, in so many
     words: a question of its own, answered «y» by them. Under ``--yes``, on a default or with no terminal nothing is
     written and the line to add is printed. Catalog review, 2026-11-11: setup used to write the allowlist as a side
@@ -498,11 +518,11 @@ def _grant_mcp(servers: list[str], *, yes: bool) -> None:
     line = f"{ENTRY}.mcp_allowlist: {servers}"
     host = _host_config()
     if host is None or yes:
-        print(f"Radar needs to call these MCP servers. Add to config.yaml: {line}")
+        print(f"해당 MCP 서버를 사용하려면 config.yaml에 다음 설정이 필요합니다. {line}" if ko else f"Radar needs to call these MCP servers. Add to config.yaml: {line}")
         return
-    answer = _ask(f"Let Radar call these MCP servers: {', '.join(servers)}? Hermes gives a plugin no MCP access by default (y/n)", "n")
+    answer = _ask(f"Radar에 MCP 서버 {', '.join(servers)}의 호출 권한을 부여할까요? 기본값은 허용하지 않음입니다. (y/n)" if ko else f"Let Radar call these MCP servers: {', '.join(servers)}? Hermes gives a plugin no MCP access by default (y/n)", "n")
     if answer.strip().lower() != "y":
-        print(f"Not granted. Radar cannot read those sources until you add to config.yaml: {line}")
+        print(f"권한을 부여하지 않았습니다. 이 자료를 읽으려면 config.yaml에 다음 설정이 필요합니다. {line}" if ko else f"Not granted. Radar cannot read those sources until you add to config.yaml: {line}")
         return
     host_load, host_save = host
     try:
@@ -511,13 +531,13 @@ def _grant_mcp(servers: list[str], *, yes: bool) -> None:
         current = list(entry.get("mcp_allowlist") or [])
         added = [server for server in servers if server not in current]
         if not added:
-            print(f"mcp_allowlist already grants: {current}")
+            print(f"이미 허용한 서버입니다. {current}" if ko else f"mcp_allowlist already grants: {current}")
             return
         entry["mcp_allowlist"] = current + added
         host_save(config, merge_existing=True)
-        print(f"mcp_allowlist granted: {entry['mcp_allowlist']}")
+        print(f"허용한 서버 목록을 저장했습니다. {entry['mcp_allowlist']}" if ko else f"mcp_allowlist granted: {entry['mcp_allowlist']}")
     except Exception as exc:
-        print(f"Could not write the host config ({exc}). Add to config.yaml: {line}")
+        print(f"설정을 저장할 수 없습니다({exc}). 필요한 config.yaml 항목은 {line}입니다." if ko else f"Could not write the host config ({exc}). Add to config.yaml: {line}")
 
 
 def _fallback() -> int:

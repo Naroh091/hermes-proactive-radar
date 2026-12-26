@@ -53,6 +53,27 @@ const BOARD_KEY = ['radar', 'board']
 let rest = null
 
 const TEXT = {
+  ko: {
+    title: 'Radar', tasks: '건 확인 중', working: '건 작업 중', youHave: '건 결정 대기', refresh: '새로고침',
+    board: '현황', rules: '규칙', empty: '지금은 확인할 일이 없어요.', emptyHint: '챙길 일이 생기면 여기에 표시합니다.',
+    error: '화면을 불러오지 못했습니다. ', proposals: '제안', proposal: '제안', checklist: '남은 일',
+    draft: '답장 초안', context: '메일', later: '내일 다시 알림', mute: '이 건의 알림 끄기', done: '이미 처리했어요',
+    report: '보고서 보기', hideReport: '보고서 접기', waiting: '대기 중', executing: '실행 중',
+    nothingPending: '지금 결정할 일은 없어요.', due: '기한', jobRunning: '작업 중', priorityHigh: '우선순위 높음',
+    forget: '삭제', dismiss: '제안 닫기', confirm: '확인', save: '저장', instruction: '바꾸고 싶은 내용을 적어 주세요', sender: '보낸 사람 (선택)',
+    effects: { silent: '알림 끄기', digest: '요약에만 포함', notify: '항상 알림', prefer: '우선 표시' },
+    status: { needs_user: '내 결정이 필요한 일', in_progress: '진행 중', open: '미완료', waiting: '응답 대기', snoozed: '나중에 보기' },
+    mutedGroup: '알림 꺼짐', unmute: '알림 다시 켜기', muted: '이 건의 알림을 껐어요.', unmuted: '알림을 다시 켰어요.',
+    patterns: '반복되는 일', preferences: '알림 규칙', suggestions: '추천 규칙', kinds: '카드 유형',
+    selected: '건 선택', doneN: '건 완료 처리', muteN: '건 알림 끔', laterN: '건 나중에 보기', clearSel: '선택 해제',
+    send: '보내기', sent: '기록했어요. 이어서 진행할게요.', composePlaceholder: '이 일에 관해 덧붙일 내용을 적어 주세요', composeHint: 'Hermes에게 전달해 이어서 진행합니다 · ⌘+Enter',
+    stackMore: (n) => `비슷한 일 ${n}건 모두 보기`, stackCollapse: (n) => `${n}건 접기`,
+    noPatterns: '아직 반복해서 나타난 일이 없어요.', noPrefs: '저장한 규칙이 없어요.', daysLeft: (n) => (n === 0 ? '오늘' : n === 1 ? '내일' : n < 0 ? `${-n}일 전` : `${n}일 남음`),
+    depart: '출발', back: '복귀', total: '합계', order: '주문', vendor: '판매처', delivery: '배송', branch: '브랜치', pr: '검토 요청 초안',
+    draftReady: '초안 준비됨', every: '반복 일정', question: '확인할 점', kindsHint: '반복되는 일에서 새로운 카드 유형을 찾습니다.',
+    effect: '적용 방식', scope: '적용 범위', origin: '출처', details: '상세 정보', close: '닫기', stateLabel: '상태',
+    originMap: { explicit: '직접 만든 규칙', inferred: '관찰로 추정한 규칙', imported: '가져온 규칙' },
+  },
   es: {
     title: 'Radar', tasks: 'en seguimiento', working: 'trabajando', youHave: 'te tocan', refresh: 'Actualizar',
     board: 'Tablero', rules: 'Reglas', empty: 'Nada en el radar.', emptyHint: 'Cuando llegue algo que merezca tu atención, aparecerá aquí.',
@@ -286,10 +307,15 @@ const STYLE = `
 @keyframes rd-fade{from{opacity:0}to{opacity:1}}
 @keyframes rd-pop{from{opacity:0;transform:scale(.97) translateY(6px)}to{opacity:1;transform:none}}
 @keyframes rd-pulse{0%,100%{opacity:.4}50%{opacity:1}}
+.rd-root:lang(ko){word-break:keep-all;overflow-wrap:anywhere}
+.rd-root:lang(ko) :is(.rd-ttl,.rd-ko,.rd-sub,.rd-nm,.rd-focus-eyebrow,.rd-secrow,.rd-chip){letter-spacing:normal;text-transform:none}
 @media (max-width:760px){.rd-focus{flex-direction:column;overflow:auto}.rd-focus-card{flex:none;max-width:100%;align-self:stretch}.rd-focus-panel{max-height:none}}
 @media (prefers-reduced-motion:reduce){.rd-obj,.rd-scrim,.rd-focus{transition:none;animation:none}.rd-chip[data-live="true"]::before{animation:none}}
 `
 
+function calendarDate(part, language) {
+  return language === 'ko' ? `${part.month} ${part.day}일` : `${part.day} ${part.month}`
+}
 function ago(value) {
   const ms = value ? Date.parse(value) : NaN
   if (!Number.isFinite(ms) || typeof relativeTime !== 'function') return ''
@@ -303,7 +329,7 @@ function kindOf(board, task) {
   const kinds = (board && board.card_kinds) || {}
   return kinds[task.card_kind] || kinds[task.kind] || kinds.other || { label: {}, icon: '•', hue: 0, layout: 'note' }
 }
-function label(kind, language) { return (kind.label && (kind.label[language] || kind.label.es || kind.label.en)) || '' }
+function label(kind, language) { return (kind.label && (kind.label[language] || (language === 'ko' && kind.label.en) || kind.label.es || kind.label.en)) || '' }
 function layoutOf(task, kind) { return (task.artifact && task.artifact.layout) || kind.layout || 'note' }
 function tintOf(task, kind) { return TINT[layoutOf(task, kind)] || 'var(--rd-dim)' }
 
@@ -352,8 +378,8 @@ function BoardingPass({ task, kind, t, language, score }) {
       jsxs('div', { className: 'rd-route', children: [jsx('span', { children: a.from || '—' }), to ? jsx('span', { className: 'ar', children: '→' }) : null, to ? jsx('span', { children: to }) : null] }),
       jsx('div', { className: 'rd-ttl', style: { fontSize: '.92rem' }, children: task.title }),
       jsxs('div', { className: 'rd-pg', children: [
-        a.depart && a.depart.day ? jsxs('div', { children: [jsx('span', { className: 'k', children: t.depart }), jsx('b', { children: `${a.depart.day} ${a.depart.month}${a.depart.time && a.depart.time !== '00:00' ? ' · ' + a.depart.time : ''}` })] }) : null,
-        a.return && a.return.day ? jsxs('div', { children: [jsx('span', { className: 'k', children: t.back }), jsx('b', { children: `${a.return.day} ${a.return.month}` })] }) : null,
+        a.depart && a.depart.day ? jsxs('div', { children: [jsx('span', { className: 'k', children: t.depart }), jsx('b', { children: `${calendarDate(a.depart, language)}${a.depart.time && a.depart.time !== '00:00' ? ' · ' + a.depart.time : ''}` })] }) : null,
+        a.return && a.return.day ? jsxs('div', { children: [jsx('span', { className: 'k', children: t.back }), jsx('b', { children: `${calendarDate(a.return, language)}` })] }) : null,
       ] }),
       jsx('div', { className: 'rd-bar', style: { color: '#1b2430' } }),
     ] }),
@@ -702,7 +728,8 @@ function RadarPage() {
   const toggleExpand = (k) => setExpanded((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n })
   const bentoRef = useRef(null)
   const drag = useRef(null)
-  const language = data && data.language && TEXT[data.language] ? data.language : 'es'
+  const requested = String((data && data.language) || 'es').toLowerCase().split(/[-_]/)[0]
+  const language = Object.prototype.hasOwnProperty.call(TEXT, requested) ? requested : 'es'
   const t = TEXT[language]
   const tasks = (data && data.tasks) || []
   const taskIds = tasks.map((x) => x.id).join(',')
@@ -758,11 +785,11 @@ function RadarPage() {
     }
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up)
   }
-  if (isLoading && !data) return jsx('div', { className: 'rd-root', children: jsx('div', { style: { padding: '18px' }, children: jsx(Skeleton, { className: 'h-6 w-48' }) }) })
-  if (error && !data) return jsx('div', { className: 'rd-root', children: jsx('div', { style: { padding: '18px', color: 'var(--rd-sub)' }, children: t.error + String(error.message || error) }) })
+  if (isLoading && !data) return jsx('div', { className: 'rd-root', lang: language, children: jsx('div', { style: { padding: '18px' }, children: jsx(Skeleton, { className: 'h-6 w-48' }) }) })
+  if (error && !data) return jsx('div', { className: 'rd-root', lang: language, children: jsx('div', { style: { padding: '18px', color: 'var(--rd-sub)' }, children: t.error + String(error.message || error) }) })
   const stats = (data && data.stats) || {}
   const youHave = (groups.find((g) => g[0] === 'needs_user') || [null, []])[1].length
-  return jsxs('div', { className: 'rd-root', children: [
+  return jsxs('div', { className: 'rd-root', lang: language, children: [
     jsxs('header', { className: 'rd-head', children: [
       jsxs('div', { className: 'rd-brand', children: [jsx(Scope, {}), jsxs('div', { children: [jsx('div', { className: 'rd-nm', children: t.title }), jsxs('div', { className: 'rd-st', children: [jsx('b', { children: String(youHave) }), ` ${t.youHave} · ${stats.tasks_open || 0} ${t.tasks} · ${stats.jobs_running || 0} ${t.working}`] })] })] }),
       jsx('div', { className: 'rd-actions', children: jsx('button', { className: 'rd-ghost', onClick: () => refetch(), children: t.refresh }) }),
